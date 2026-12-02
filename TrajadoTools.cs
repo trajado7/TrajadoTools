@@ -16,6 +16,7 @@
 //    Alt + Shift + F10 .. ligar ou desligar o replay
 //    Alt + F9 ........... iniciar ou parar a gravacao da tela
 //    Ctrl + Alt + D ..... desenhar na tela (para tutoriais gravados)
+//    Ctrl + Alt + G ..... ligar ou desligar o modo jogo
 //
 //  Compilar: rode o compilar.bat (usa o compilador do proprio Windows).
 //  Escrito em C# 5 para funcionar com o csc.exe do .NET Framework 4.
@@ -158,12 +159,17 @@ static class Config
 
     // Prazo do historico em horas (0 = nunca apaga por tempo)
     public static int PrazoHoras = 24;
+    // Otimizacao (v2.4)
+    public static bool ModoJogoAuto = false;          // liga o modo jogo quando o BlueStacks abre
+    public static bool MenuDireito  = true;           // submenu no botao direito da area de trabalho
+    public static int  AutoRam      = 0;              // libera a RAM sozinho acima de X% (0 = nao)
+    public static List<string> FecharNoJogo = new List<string>();   // fechados ao ligar o modo jogo
     public static readonly int[] Prazos = { 1, 12, 24, 168, 720, 0 };
     public static readonly string[] NomesPrazos = { "1 hora", "12 horas", "1 dia", "7 dias", "30 dias", "Nunca" };
 
     // Acoes que tem atalho
     public const int AbrirHistorico = 0, AbrirEmotes = 1, PrintJanela = 2, PrintTela = 3, RecortarTela = 4,
-                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9;
+                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9, ModoJogo = 10;
 
     public static readonly string[] NomesAcoes =
     {
@@ -176,7 +182,8 @@ static class Config
         "Salvar clipe (replay)",
         "Ligar ou desligar o replay",
         "Iniciar ou parar a gravação",
-        "Desenhar na tela"
+        "Desenhar na tela",
+        "Ligar ou desligar o modo jogo"
     };
 
     public static readonly Atalho[] Padrao =
@@ -190,7 +197,8 @@ static class Config
         new Atalho(Atalho.Alt, 0x79),                 // Alt + F10
         new Atalho(Atalho.Alt | Atalho.Shift, 0x79),  // Alt + Shift + F10
         new Atalho(Atalho.Alt, 0x78),                 // Alt + F9
-        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x44)    // Ctrl + Alt + D
+        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x44),   // Ctrl + Alt + D
+        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x47)    // Ctrl + Alt + G
     };
 
     public static Atalho[] Atalhos = (Atalho[])Padrao.Clone();
@@ -211,6 +219,14 @@ static class Config
 
                 if (chave == "ColarAuto") ColarAuto = valor == "1";
                 else if (chave == "Som") SomAoCapturar = valor == "1";
+                else if (chave == "ModoJogoAuto") ModoJogoAuto = valor == "1";
+                else if (chave == "MenuDireito") MenuDireito = valor == "1";
+                else if (chave == "AutoRam") { int r; if (int.TryParse(valor, out r) && r >= 0 && r <= 99) AutoRam = r; }
+                else if (chave == "FecharNoJogo")
+                {
+                    FecharNoJogo = new List<string>();
+                    foreach (string n in valor.Split('|')) if (n.Trim().Length > 0) FecharNoJogo.Add(n.Trim());
+                }
                 else if (chave == "PrazoHoras")
                 {
                     int h;
@@ -238,6 +254,10 @@ static class Config
             sb.AppendLine("ColarAuto=" + (ColarAuto ? "1" : "0"));
             sb.AppendLine("Som=" + (SomAoCapturar ? "1" : "0"));
             sb.AppendLine("PrazoHoras=" + PrazoHoras);
+            sb.AppendLine("ModoJogoAuto=" + (ModoJogoAuto ? "1" : "0"));
+            sb.AppendLine("MenuDireito=" + (MenuDireito ? "1" : "0"));
+            sb.AppendLine("AutoRam=" + AutoRam);
+            sb.AppendLine("FecharNoJogo=" + string.Join("|", FecharNoJogo.ToArray()));
             for (int i = 0; i < Atalhos.Length; i++)
                 sb.AppendLine("Atalho" + i + "=" + Atalhos[i].Mods + "," + Atalhos[i].Vk);
             File.WriteAllText(Arquivo, sb.ToString());
@@ -2332,7 +2352,7 @@ class Interruptor : Control
 // ---------------------------------------------------------------------
 class Janela : Form
 {
-    public const int PgHistorico = 0, PgSalvos = 1, PgEmotes = 2, PgConfig = 3;
+    public const int PgHistorico = 0, PgSalvos = 1, PgEmotes = 2, PgConfig = 3, PgOtimizacao = 4;
 
     public object Resultado;     // Item do historico ou texto (salvo / emote) escolhido
     public int Pagina { get { return pagina; } }
@@ -2424,15 +2444,16 @@ class Janela : Form
         Panel cabecalho = NovoPainel(DockStyle.Top, Tema.Fundo);
         cabecalho.Height = 54;
 
-        string[] nomes = { "Hist\u00f3rico", "Salvos", "Emotes" };
-        abas = new BotaoAba[3];
+        string[] nomes = { "Hist\u00f3rico", "Salvos", "Emotes", "Otimiza\u00e7\u00e3o" };
+        int[] destinos = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
+        abas = new BotaoAba[nomes.Length];
         int x = 8;
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < nomes.Length; i++)
         {
             BotaoAba a = new BotaoAba(nomes[i]);
             a.Location = new Point(x, 0);
             x += a.Width;
-            int pg = i;
+            int pg = destinos[i];
             a.MouseDown += delegate { MostrarPagina(pg); };
             abas[i] = a;
         }
@@ -2505,7 +2526,7 @@ class Janela : Form
         // Cada pagina so e montada na primeira vez que abre
         conteudo = NovoPainel(DockStyle.Fill, Tema.Fundo);
         conteudo.Padding = new Padding(16, 0, 16, 0);
-        paginas = new Panel[4];
+        paginas = new Panel[5];
 
         // A ordem importa: o ultimo adicionado fica na borda de fora
         raiz.Controls.AddRange(new Control[] { conteudo, rodape, barraBusca, cabecalho });
@@ -2625,16 +2646,17 @@ class Janela : Form
         if (paginas[p] == null)
         {
             paginas[p] = p == PgHistorico ? CriarHistorico() : p == PgSalvos ? CriarSalvos() :
-                         p == PgEmotes ? CriarEmotes() : CriarConfig();
+                         p == PgEmotes ? CriarEmotes() : p == PgOtimizacao ? CriarOtimizacao() : CriarConfig();
             paginas[p].Visible = false;
             conteudo.Controls.Add(paginas[p]);
         }
 
         pagina = p;
         for (int i = 0; i < paginas.Length; i++) if (paginas[i] != null) paginas[i].Visible = i == p;
-        for (int i = 0; i < abas.Length; i++) abas[i].Ativa = i == p;
+        int[] destinosAbas = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
+        for (int i = 0; i < abas.Length; i++) abas[i].Ativa = destinosAbas[i] == p;
         botaoConfig.ForeColor = p == PgConfig ? Tema.Destaque : Tema.Suave;
-        barraBusca.Visible = p != PgConfig;
+        barraBusca.Visible = p != PgConfig && p != PgOtimizacao;
         botaoAcao.Visible = p == PgHistorico || p == PgSalvos;
         botaoAcao.Text = p == PgSalvos ? "+  Novo salvo" : "Limpar tudo";
 
@@ -2652,6 +2674,9 @@ class Janela : Form
             case PgEmotes:
                 rodape.Text = "Clique ou Enter  copiar" + Tema.Ponto + "Setas  navegar" + Tema.Ponto + "Digite para buscar";
                 break;
+            case PgOtimizacao:
+                rodape.Text = "Modo jogo: " + Config.Atalhos[Config.ModoJogo] + Tema.Ponto + "Tamb\u00e9m no bot\u00e3o direito da \u00e1rea de trabalho" + Tema.Ponto + "\ud83d\udee1 pede administrador";
+                break;
             default:
                 rodape.Text = "As mudan\u00e7as s\u00e3o salvas na hora";
                 AtualizarConfig();
@@ -2661,7 +2686,7 @@ class Janela : Form
         LimparBusca();
         Filtrar();
         AtualizarDicaBusca();
-        if (IsHandleCreated && p != PgConfig) busca.Focus();
+        if (IsHandleCreated && p != PgConfig && p != PgOtimizacao) busca.Focus();
     }
 
     static string AcaoDeUsar() { return Config.ColarAuto ? "colar" : "copiar"; }
@@ -3494,6 +3519,481 @@ class Janela : Form
         return pg;
     }
 
+    // =================================================================
+    // ABA OTIMIZACAO (v2.4)
+    // =================================================================
+    Timer relogioOtim;
+    Label otimJogoStatus, otimJogoBotao, otimJogoPlano, otimRamTexto, otimLimpezaMsg, otimFerrMsg;
+    Panel otimRamBarra, otimLimpezaLista, otimProgLista, otimInicioLista;
+    Label[] otimAutoRam;
+    List<Otimizacao.Categoria> otimCategorias;
+    readonly HashSet<string> otimMarcadas = new HashSet<string>();
+    int otimRamPct;
+    bool otimOcupado;
+
+    // Roda na thread da janela; a janela fecha ao clicar fora, entao confere
+    void NaJanela(MethodInvoker a)
+    {
+        try { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); } catch { }
+    }
+
+    Label Titulo(Panel pg, string texto, ref int y)
+    {
+        Label l = Posicionar(NovoRotulo(texto, Tema.Titulo, Tema.Texto, Tema.Painel), 24, y, 600, 30);
+        pg.Controls.Add(l);
+        y += 36;
+        return l;
+    }
+
+    Label Pequeno(Panel pg, string texto, int x, int y, int w, int h)
+    {
+        Label l = Posicionar(NovoRotulo(texto, Tema.Pequena, Tema.Suave, Tema.Painel), x, y, w, h);
+        pg.Controls.Add(l);
+        return l;
+    }
+
+    Label Acao(Panel pg, string texto, int x, int y, int w, bool destaque, MethodInvoker clique)
+    {
+        Label b = BotaoCheio(texto, destaque ? Tema.Destaque : Tema.Campo, destaque ? ControlPaint.Light(Tema.Destaque, 0.15f) : Tema.CampoSob);
+        Posicionar(b, x, y, w, 34);
+        b.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) clique(); };
+        pg.Controls.Add(b);
+        return b;
+    }
+
+    Panel CriarOtimizacao()
+    {
+        Panel pg = NovoPainel(DockStyle.Fill, Tema.Painel);
+        pg.AutoScroll = true;
+        int y = 16;
+        const int L = 820;   // largura util
+
+        // ---- Modo jogo ----
+        Titulo(pg, "Modo jogo", ref y);
+        otimJogoStatus = Posicionar(NovoRotulo("", Tema.Negrito, Tema.Texto, Tema.Painel), 24, y, 520, 30);
+        pg.Controls.Add(otimJogoStatus);
+        otimJogoBotao = Acao(pg, "Ligar modo jogo", 24 + L - 200, y - 2, 200, true, delegate { App.AlternarModoJogo(); AtualizarOtimizacao(); });
+        y += 34;
+        Pequeno(pg, "Plano de energia no máximo (núcleos do processador sem \"dormir\"), BlueStacks em prioridade alta, relógio do Windows em 0,5 ms " +
+                    "(quadros mais regulares), RAM dos outros programas liberada (o jogo não é tocado) e os programas marcados abaixo são fechados. " +
+                    "Desligar desfaz tudo. Atalho: " + Config.Atalhos[Config.ModoJogo] + ".", 24, y, L, 48);
+        y += 52;
+        otimJogoPlano = Pequeno(pg, "", 24, y, L, 20);
+        y += 26;
+        Interruptor auto = LinhaOpcao(pg, ref y, "Ligar sozinho quando o BlueStacks abrir (e desligar quando fechar)");
+        auto.Location = new Point(24 + L - 46, auto.Top);
+        auto.Marcado = Config.ModoJogoAuto;
+        auto.Mudou += delegate { Config.ModoJogoAuto = auto.Marcado; Config.Salvar(); };
+        Interruptor dvr = LinhaOpcao(pg, ref y, "Desligar a gravação em segundo plano do Xbox Game Bar (gasta CPU e GPU)");
+        dvr.Location = new Point(24 + L - 46, dvr.Top);
+        dvr.Marcado = !Otimizacao.GameDvrLigado();
+        dvr.Mudou += delegate { Otimizacao.DefinirGameDvr(!dvr.Marcado); };
+        y += 10;
+
+        // ---- Memoria ----
+        Titulo(pg, "Memória RAM", ref y);
+        otimRamBarra = new Panel();
+        otimRamBarra.Bounds = new Rectangle(24, y, L, 22);
+        otimRamBarra.BackColor = Tema.Campo;
+        otimRamBarra.Paint += delegate(object s, PaintEventArgs e)
+        {
+            int w = otimRamBarra.Width * Math.Max(0, Math.Min(100, otimRamPct)) / 100;
+            Color c = otimRamPct >= 90 ? Tema.Perigo : otimRamPct >= 75 ? Color.FromArgb(240, 180, 60) : Tema.Sucesso;
+            using (SolidBrush b = new SolidBrush(c)) e.Graphics.FillRectangle(b, 0, 0, w, otimRamBarra.Height);
+        };
+        pg.Controls.Add(otimRamBarra);
+        y += 28;
+        otimRamTexto = Posicionar(NovoRotulo("", Tema.Normal, Tema.Texto, Tema.Painel), 24, y, 400, 30);
+        pg.Controls.Add(otimRamTexto);
+        Acao(pg, "Liberar RAM", 24 + L - 420, y, 200, false, delegate { RodarAcao("ram"); });
+        Label cache = Acao(pg, "Limpar cache da RAM 🛡", 24 + L - 210, y, 210, false, delegate { RodarAcao("cache"); });
+        dicas.SetToolTip(cache, "Esvazia a memória em espera do Windows. Pede permissão de administrador.");
+        y += 42;
+        pg.Controls.Add(Posicionar(NovoRotulo("Liberar sozinho quando passar de", Tema.Normal, Tema.Texto, Tema.Painel), 24, y, 260, 32));
+        int[] limites = { 0, 75, 80, 85, 90 };
+        otimAutoRam = new Label[limites.Length];
+        for (int i = 0; i < limites.Length; i++)
+        {
+            int lim = limites[i];
+            Label b = BotaoCheio(lim == 0 ? "Nunca" : lim + "%", Tema.Campo, Tema.CampoSob);
+            b.Font = Tema.Pequena;
+            Posicionar(b, 290 + i * 72, y, 66, 32);
+            b.MouseDown += delegate { Config.AutoRam = lim; Config.Salvar(); AtualizarOtimizacao(); };
+            otimAutoRam[i] = b;
+            pg.Controls.Add(b);
+        }
+        y += 48;
+
+        // ---- Limpeza ----
+        Titulo(pg, "Limpeza", ref y);
+        otimLimpezaLista = new Panel();
+        otimLimpezaLista.Bounds = new Rectangle(24, y, L, 7 * 44);
+        otimLimpezaLista.BackColor = Tema.Painel;
+        pg.Controls.Add(otimLimpezaLista);
+        y += otimLimpezaLista.Height + 6;
+        Acao(pg, "Limpar selecionados", 24, y, 200, true, delegate { LimparSelecionados(); });
+        Acao(pg, "Medir de novo", 232, y, 150, false, delegate { MedirLimpeza(); });
+        otimLimpezaMsg = Posicionar(NovoRotulo("", Tema.Normal, Tema.Suave, Tema.Painel), 396, y, L - 372, 34);
+        pg.Controls.Add(otimLimpezaMsg);
+        y += 52;
+
+        // ---- Programas pesados ----
+        Titulo(pg, "Programas que mais pesam agora", ref y);
+        Pequeno(pg, "CPU e memória de cada programa (somando as janelas e abas dele). ★ = fechar sozinho ao ligar o modo jogo. Programas do Windows não aparecem.", 24, y - 6, L, 20);
+        y += 18;
+        otimProgLista = new Panel();
+        otimProgLista.Bounds = new Rectangle(24, y, L, 10 * 38);
+        otimProgLista.BackColor = Tema.Painel;
+        pg.Controls.Add(otimProgLista);
+        y += otimProgLista.Height + 6;
+        Acao(pg, "Atualizar a lista", 24, y, 180, false, delegate { CarregarProgramas(); });
+        y += 52;
+
+        // ---- Inicializacao ----
+        Titulo(pg, "Abrem junto com o Windows", ref y);
+        Pequeno(pg, "Desligar não apaga nada: o programa só deixa de abrir sozinho (como no Gerenciador de Tarefas). 🛡 = pede administrador.", 24, y - 6, L, 20);
+        y += 18;
+        otimInicioLista = new Panel();
+        otimInicioLista.Bounds = new Rectangle(24, y, L, 40);
+        otimInicioLista.BackColor = Tema.Painel;
+        pg.Controls.Add(otimInicioLista);
+        y += 46;
+        int yDepoisInicio = y;
+
+        // ---- Ferramentas ----
+        Label tf = Titulo(pg, "Ferramentas", ref y);
+        Label dns = Acao(pg, "Limpar cache de DNS 🛡", 24, y, 230, false, delegate { RodarAcao("dns"); });
+        dicas.SetToolTip(dns, "Resolve site que não abre ou ping estranho depois de trocar de rede");
+        Acao(pg, "Reiniciar o Explorer", 262, y, 200, false, delegate { RodarAcao("explorer"); });
+        Acao(pg, "Esvaziar Lixeira", 470, y, 170, false, delegate { RodarAcao("lixeira"); });
+        y += 42;
+        otimFerrMsg = Posicionar(NovoRotulo("", Tema.Normal, Tema.Suave, Tema.Painel), 24, y, L, 26);
+        pg.Controls.Add(otimFerrMsg);
+        y += 30;
+        Interruptor menu = LinhaOpcao(pg, ref y, "Atalhos \"Trajado Tools\" no botão direito da área de trabalho");
+        menu.Location = new Point(24 + L - 46, menu.Top);
+        menu.Marcado = Config.MenuDireito;
+        menu.Mudou += delegate { Config.MenuDireito = menu.Marcado; Config.Salvar(); MenuDireito.Aplicar(menu.Marcado); };
+        y += 10;
+
+        // ---- Dicas ----
+        Titulo(pg, "Para o Free Fire no BlueStacks", ref y);
+        Pequeno(pg,
+            "• No BlueStacks: Configurações → Desempenho → CPU \"Alta (4 núcleos)\" ou mais, memória \"Alta (4 GB)\", modo de desempenho \"Alto desempenho\" e taxa de quadros 60 ou mais (com \"Ativar alta taxa de quadros\").\n" +
+            "• Gráficos: motor \"Desempenho (DirectX)\" ou \"Compatibilidade (OpenGL)\" — teste os dois; o que der mais FPS no seu PC é o certo. Placa de vídeo dedicada selecionada.\n" +
+            "• Virtualização (VT-x/AMD-V) ligada na BIOS faz enorme diferença: o BlueStacks avisa na tela inicial se estiver desligada.\n" +
+            "• Feche o navegador durante a partida: abas abertas disputam processador com o jogo. Marque ★ nele acima para o modo jogo fechar sozinho.",
+            24, y, L, 112);
+        y += 120;
+        Pequeno(pg, "", 24, y, 10, 10);   // margem no fim da rolagem
+
+        // a lista de inicializacao muda de tamanho: o que vem depois desce junto
+        otimInicioLista.Tag = new object[] { yDepoisInicio, pg };
+
+        relogioOtim = new Timer();
+        relogioOtim.Interval = 1000;
+        relogioOtim.Tick += delegate { if (pagina == PgOtimizacao) AtualizarOtimizacao(); };
+        relogioOtim.Start();
+        ModoJogo.Mudou += AtualizarOtimizacao;
+
+        AtualizarOtimizacao();
+        MedirLimpeza();
+        CarregarProgramas();
+        CarregarInicio();
+        return pg;
+    }
+
+    void AtualizarOtimizacao()
+    {
+        if (otimJogoStatus == null || IsDisposed) return;
+        bool lig = ModoJogo.Ligado;
+        otimJogoStatus.Text = lig ? "● Ligado" + (ModoJogo.LigadoSozinho ? " (o BlueStacks abriu)" : "") : "○ Desligado" + (ModoJogo.JogoAberto() ? " — o BlueStacks está aberto" : "");
+        otimJogoStatus.ForeColor = lig ? Tema.Sucesso : Tema.Suave;
+        otimJogoBotao.Text = lig ? "Desligar modo jogo" : "Ligar modo jogo";
+        otimJogoPlano.Text = lig && ModoJogo.PlanoUsado.Length > 0 ? "Plano de energia em uso: " + ModoJogo.PlanoUsado : "";
+        ulong usado, total;
+        otimRamPct = Otimizacao.Memoria(out usado, out total);
+        CultureInfo br = CultureInfo.GetCultureInfo("pt-BR");
+        otimRamTexto.Text = (usado / 1073741824.0).ToString("0.0", br) + " de " + (total / 1073741824.0).ToString("0.0", br) + " GB em uso (" + otimRamPct + "%)";
+        otimRamBarra.Invalidate();
+        int[] limites = { 0, 75, 80, 85, 90 };
+        for (int i = 0; i < otimAutoRam.Length; i++)
+        {
+            bool at = limites[i] == Config.AutoRam;
+            otimAutoRam[i].BackColor = at ? Tema.Destaque : Tema.Campo;
+            otimAutoRam[i].ForeColor = at ? Color.White : Tema.Texto;
+        }
+    }
+
+    // Acoes rapidas (as mesmas do botao direito). O pedido de administrador
+    // tira o foco: a janela nao pode fechar por isso.
+    void RodarAcao(string acao)
+    {
+        if (otimOcupado) return;
+        otimOcupado = true;
+        bool admin = acao == "cache" || acao == "dns";
+        if (admin) dialogoAberto = true;
+        otimFerrMsg.Text = "Trabalhando...";
+        System.Threading.Thread t = new System.Threading.Thread(delegate()
+        {
+            string msg;
+            try
+            {
+                switch (acao)
+                {
+                    case "ram": msg = "RAM liberada: " + Otimizacao.LiberarRam() + " MB devolvidos ao Windows."; break;
+                    case "cache":
+                        {
+                            int r = Otimizacao.ComoAdmin("cache-ram");
+                            msg = r == -1223 ? "Cancelado." : r >= 0 ? "Cache da RAM esvaziado." : "Não deu para limpar o cache (precisa de administrador).";
+                            break;
+                        }
+                    case "dns":
+                        {
+                            int r = Otimizacao.ComoAdmin("dns");
+                            msg = r == -1223 ? "Cancelado." : r >= 0 ? "Cache de DNS limpo." : "Não deu para limpar o DNS.";
+                            break;
+                        }
+                    case "explorer": Otimizacao.ReiniciarExplorer(); msg = "Explorer reiniciado."; break;
+                    case "lixeira":
+                        msg = "Lixeira esvaziada: " + Otimizacao.Tamanho(Otimizacao.Limpar(Otimizacao.Categorias().Find(x => x.Lixeira))) + ".";
+                        break;
+                    default: msg = ""; break;
+                }
+            }
+            catch (Exception ex) { msg = "Não deu: " + ex.Message; }
+            NaJanela(delegate
+            {
+                otimOcupado = false;
+                if (admin) { dialogoAberto = false; Activate(); }
+                otimFerrMsg.Text = msg;
+                if (acao == "ram" || acao == "cache") otimLimpezaMsg.Text = "";
+                AtualizarOtimizacao();
+                if (acao == "lixeira") MedirLimpeza();
+            });
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // ---- Limpeza ----
+    void MedirLimpeza()
+    {
+        otimCategorias = Otimizacao.Categorias();
+        if (otimMarcadas.Count == 0) foreach (Otimizacao.Categoria c in otimCategorias) if (c.MarcadaPadrao) otimMarcadas.Add(c.Nome);
+        MontarLimpeza();
+        List<Otimizacao.Categoria> lista = otimCategorias;
+        System.Threading.Thread t = new System.Threading.Thread(delegate()
+        {
+            foreach (Otimizacao.Categoria c in lista) { Otimizacao.Medir(c); NaJanela(delegate { if (lista == otimCategorias) MontarLimpeza(); }); }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    void MontarLimpeza()
+    {
+        Panel p = otimLimpezaLista;
+        p.SuspendLayout();
+        Control[] velhos = new Control[p.Controls.Count];
+        p.Controls.CopyTo(velhos, 0);
+        p.Controls.Clear();
+        foreach (Control c in velhos) c.Dispose();
+        int y = 0;
+        long soma = 0;
+        foreach (Otimizacao.Categoria c in otimCategorias)
+        {
+            Otimizacao.Categoria cat = c;
+            Interruptor marca = new Interruptor();
+            marca.Location = new Point(0, y + 6);
+            marca.Marcado = otimMarcadas.Contains(c.Nome);
+            marca.Mudou += delegate { if (marca.Marcado) otimMarcadas.Add(cat.Nome); else otimMarcadas.Remove(cat.Nome); MontarLimpeza(); };
+            p.Controls.Add(marca);
+            p.Controls.Add(Posicionar(NovoRotulo(c.Nome + (c.Admin ? "  🛡" : ""), Tema.Normal, Tema.Texto, Tema.Painel), 58, y, 360, 22));
+            Label d = Posicionar(NovoRotulo(c.Dica, Tema.Pequena, Tema.Suave, Tema.Painel), 58, y + 20, 640, 20);
+            p.Controls.Add(d);
+            Label tam = Posicionar(NovoRotulo(Otimizacao.Tamanho(c.Bytes), Tema.Negrito, c.Bytes > 100L * 1024 * 1024 ? Tema.Destaque : Tema.Texto, Tema.Painel), p.Width - 140, y, 140, 40);
+            tam.TextAlign = ContentAlignment.MiddleRight;
+            p.Controls.Add(tam);
+            if (marca.Marcado && c.Bytes > 0) soma += c.Bytes;
+            y += 44;
+        }
+        p.ResumeLayout();
+        if (otimLimpezaMsg != null && !otimOcupado) otimLimpezaMsg.Text = soma > 0 ? "Selecionado: " + Otimizacao.Tamanho(soma) : "";
+    }
+
+    void LimparSelecionados()
+    {
+        if (otimOcupado || otimCategorias == null) return;
+        List<Otimizacao.Categoria> sel = otimCategorias.FindAll(c => otimMarcadas.Contains(c.Nome));
+        if (sel.Count == 0) { otimLimpezaMsg.Text = "Marque pelo menos uma categoria."; return; }
+        bool comAdmin = sel.Exists(c => c.Admin);
+        otimOcupado = true;
+        if (comAdmin) dialogoAberto = true;
+        otimLimpezaMsg.Text = "Limpando...";
+        System.Threading.Thread t = new System.Threading.Thread(delegate()
+        {
+            long total = 0;
+            bool adminFalhou = false;
+            foreach (Otimizacao.Categoria c in sel)
+            {
+                if (c.Admin)
+                {
+                    int r = Otimizacao.ComoAdmin("limpar-sistema");
+                    if (r >= 0) total += (long)r * 1024 * 1024; else adminFalhou = true;
+                }
+                else total += Otimizacao.Limpar(c);
+            }
+            NaJanela(delegate
+            {
+                otimOcupado = false;
+                if (comAdmin) { dialogoAberto = false; Activate(); }
+                MedirLimpeza();
+                otimLimpezaMsg.Text = "Liberado: " + Otimizacao.Tamanho(total) + (adminFalhou ? " (os temporários do Windows ficaram: sem administrador)" : "") +
+                                      ". O que estava em uso ficou.";
+                otimLimpezaMsg.ForeColor = Tema.Sucesso;
+            });
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // ---- Programas ----
+    readonly HashSet<string> confirmarFechar = new HashSet<string>();
+
+    void CarregarProgramas()
+    {
+        Panel p = otimProgLista;
+        Control[] velhos = new Control[p.Controls.Count];
+        p.Controls.CopyTo(velhos, 0);
+        p.Controls.Clear();
+        foreach (Control c in velhos) c.Dispose();
+        p.Controls.Add(Posicionar(NovoRotulo("Medindo por 1 segundo...", Tema.Normal, Tema.Suave, Tema.Painel), 0, 0, 400, 30));
+        System.Threading.Thread t = new System.Threading.Thread(delegate()
+        {
+            List<Otimizacao.Programa> l = Otimizacao.Pesados(1000);
+            l.RemoveAll(x => x.Protegido);
+            if (l.Count > 10) l.RemoveRange(10, l.Count - 10);
+            NaJanela(delegate { MontarProgramas(l); });
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    void MontarProgramas(List<Otimizacao.Programa> l)
+    {
+        Panel p = otimProgLista;
+        p.SuspendLayout();
+        Control[] velhos = new Control[p.Controls.Count];
+        p.Controls.CopyTo(velhos, 0);
+        p.Controls.Clear();
+        foreach (Control c in velhos) c.Dispose();
+        confirmarFechar.Clear();
+        int y = 0;
+        foreach (Otimizacao.Programa g in l)
+        {
+            Otimizacao.Programa prog = g;
+            bool jogo = Otimizacao.EhJogo(g.Nome);
+            string nome = g.Nome + (g.Quantos > 1 ? "  (" + g.Quantos + ")" : "") + (jogo ? "  — jogo" : "");
+            Label n = Posicionar(NovoRotulo(nome, Tema.Normal, jogo ? Tema.Sucesso : Tema.Texto, Tema.Painel), 0, y, 330, 34);
+            if (!string.IsNullOrEmpty(g.Titulo)) dicas.SetToolTip(n, g.Titulo);
+            p.Controls.Add(n);
+            Label cpu = Posicionar(NovoRotulo(g.Cpu.ToString("0.0", CultureInfo.GetCultureInfo("pt-BR")) + "% CPU", Tema.Normal, g.Cpu >= 10 ? Tema.Perigo : Tema.Suave, Tema.Painel), 340, y, 120, 34);
+            p.Controls.Add(cpu);
+            Label ram = Posicionar(NovoRotulo(g.RamMb + " MB", Tema.Normal, g.RamMb >= 1000 ? Tema.Perigo : Tema.Suave, Tema.Painel), 470, y, 110, 34);
+            p.Controls.Add(ram);
+            if (!jogo)
+            {
+                bool marcado = Config.FecharNoJogo.Exists(x => x.Equals(prog.Nome, StringComparison.OrdinalIgnoreCase));
+                Label estrela = BotaoCheio(marcado ? "★" : "☆", Tema.Campo, Tema.CampoSob);
+                estrela.ForeColor = marcado ? Color.FromArgb(255, 200, 60) : Tema.Suave;
+                Posicionar(estrela, 590, y + 2, 40, 30);
+                dicas.SetToolTip(estrela, "Fechar sozinho ao ligar o modo jogo");
+                estrela.MouseDown += delegate
+                {
+                    int i = Config.FecharNoJogo.FindIndex(x => x.Equals(prog.Nome, StringComparison.OrdinalIgnoreCase));
+                    if (i >= 0) Config.FecharNoJogo.RemoveAt(i); else Config.FecharNoJogo.Add(prog.Nome);
+                    Config.Salvar();
+                    bool agora = i < 0;
+                    estrela.Text = agora ? "★" : "☆";
+                    estrela.ForeColor = agora ? Color.FromArgb(255, 200, 60) : Tema.Suave;
+                };
+                p.Controls.Add(estrela);
+                Label fechar = BotaoCheio("Fechar", Tema.Campo, Tema.CampoSob);
+                Posicionar(fechar, 640, y + 2, 180, 30);
+                fechar.MouseDown += delegate
+                {
+                    // 1o clique pede confirmacao no proprio botao (dialogo fecharia a janela)
+                    if (!confirmarFechar.Contains(prog.Nome))
+                    {
+                        confirmarFechar.Add(prog.Nome);
+                        fechar.Text = "Fechar mesmo? (perde o que não salvou)";
+                        fechar.BackColor = Tema.Perigo;
+                        return;
+                    }
+                    int qt = Otimizacao.Fechar(prog.Nome);
+                    otimFerrMsg.Text = qt > 0 ? prog.Nome + " fechado (" + qt + " processo(s))." : "Não deu para fechar " + prog.Nome + ".";
+                    CarregarProgramas();
+                };
+                p.Controls.Add(fechar);
+            }
+            y += 38;
+        }
+        if (l.Count == 0) p.Controls.Add(Posicionar(NovoRotulo("Nada pesado agora.", Tema.Normal, Tema.Suave, Tema.Painel), 0, 0, 400, 30));
+        p.ResumeLayout();
+    }
+
+    // ---- Inicializacao ----
+    void CarregarInicio()
+    {
+        List<Inicializacao.Entrada> l = Inicializacao.Listar();
+        Panel p = otimInicioLista;
+        p.SuspendLayout();
+        Control[] velhos = new Control[p.Controls.Count];
+        p.Controls.CopyTo(velhos, 0);
+        p.Controls.Clear();
+        foreach (Control c in velhos) c.Dispose();
+        int y = 0;
+        foreach (Inicializacao.Entrada e in l)
+        {
+            Inicializacao.Entrada ent = e;
+            Interruptor o = new Interruptor();
+            o.Location = new Point(0, y + 5);
+            o.Marcado = e.Ligado;
+            o.Mudou += delegate
+            {
+                bool quer = o.Marcado;
+                if (ent.PrecisaAdmin)
+                {
+                    dialogoAberto = true;
+                    System.Threading.Thread t = new System.Threading.Thread(delegate()
+                    {
+                        bool ok = Inicializacao.Definir(ent, quer);
+                        NaJanela(delegate { dialogoAberto = false; Activate(); if (!ok) { o.Marcado = !quer; otimFerrMsg.Text = "Não mudou (precisa de administrador)."; } });
+                    });
+                    t.IsBackground = true;
+                    t.Start();
+                }
+                else if (!Inicializacao.Definir(ent, quer)) o.Marcado = !quer;
+            };
+            p.Controls.Add(o);
+            p.Controls.Add(Posicionar(NovoRotulo(e.Nome + (e.PrecisaAdmin ? "  🛡" : ""), Tema.Normal, Tema.Texto, Tema.Painel), 58, y, 300, 36));
+            Label cmd = Posicionar(NovoRotulo(e.Comando, Tema.Pequena, Tema.Suave, Tema.Painel), 360, y, p.Width - 360, 36);
+            dicas.SetToolTip(cmd, e.Comando);
+            p.Controls.Add(cmd);
+            y += 40;
+        }
+        if (l.Count == 0) { p.Controls.Add(Posicionar(NovoRotulo("Nenhum programa abre sozinho.", Tema.Normal, Tema.Suave, Tema.Painel), 0, 0, 400, 30)); y = 36; }
+        int altura = Math.Max(36, y);
+        int diferenca = altura - p.Height;
+        p.Height = altura;
+        // o que esta abaixo da lista desce (ou sobe) junto
+        if (diferenca != 0)
+            foreach (Control c in p.Parent.Controls)
+                if (c != p && c.Top > p.Top) c.Top += diferenca;
+        p.ResumeLayout();
+    }
+
     // Caminho clicavel: abre a pasta no Explorer
     Label LinhaPasta(int x, ref int y, string nome, string pasta)
     {
@@ -3625,8 +4125,11 @@ class Janela : Form
         }
 
         if (k == Keys.Escape) { Fechar(); return true; }
-        if (k == (Keys.Control | Keys.Tab))              { MostrarPagina((Math.Min(pagina, 2) + 1) % 3); return true; }
-        if (k == (Keys.Control | Keys.Shift | Keys.Tab)) { MostrarPagina((Math.Min(pagina, 2) + 2) % 3); return true; }
+        // Ctrl + Tab passa pelas abas do topo (Historico, Salvos, Emotes, Otimizacao)
+        int[] ordemAbas = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
+        int naOrdem = Math.Max(0, Array.IndexOf(ordemAbas, pagina));
+        if (k == (Keys.Control | Keys.Tab))              { MostrarPagina(ordemAbas[(naOrdem + 1) % ordemAbas.Length]); return true; }
+        if (k == (Keys.Control | Keys.Shift | Keys.Tab)) { MostrarPagina(ordemAbas[(naOrdem + ordemAbas.Length - 1) % ordemAbas.Length]); return true; }
 
         if (pagina == PgHistorico || pagina == PgSalvos)
         {
@@ -3703,7 +4206,7 @@ class Janela : Form
 #if !TESTE
         Activate();
 #endif
-        if (pagina != PgConfig) busca.Focus();
+        if (pagina != PgConfig && pagina != PgOtimizacao) busca.Focus();
     }
 
 #if TESTE
@@ -3722,6 +4225,8 @@ class Janela : Form
         if (editando) SalvarEdicao();
         PararGravacao();
         nucleo.TeclaGravada -= TeclaGravada;
+        if (relogioOtim != null) { relogioOtim.Stop(); relogioOtim.Dispose(); relogioOtim = null; }
+        ModoJogo.Mudou -= AtualizarOtimizacao;
         base.OnFormClosing(e);
     }
 
@@ -5228,7 +5733,104 @@ class App : ApplicationContext
         Replay.Preparar(contexto);
         MigrarIniciar();
 
+        // Otimizacao (v2.4): modo jogo (vigia do BlueStacks), menu do botao
+        // direito, pedidos que chegam dele e limpeza automatica da RAM
+        ModoJogo.Iniciar();
+        ModoJogo.Mudou += delegate { AtualizarMenuJogo(); };
+        MenuDireito.Aplicar(Config.MenuDireito);
+        CanalAcoes.Ouvir(delegate(string acao) { contexto.Post(delegate { ExecutarAcao(acao); }, null); });
+        autoRam = new Timer();
+        autoRam.Interval = 15000;
+        autoRam.Tick += delegate { VigiarRam(); };
+        autoRam.Start();
+        if (AcaoInicial != null) { string a = AcaoInicial; AcaoInicial = null; contexto.Post(delegate { ExecutarAcao(a); }, null); }
+
         Aparar();
+    }
+
+    // ---- Otimizacao ----
+    public static string AcaoInicial;   // --acao com o programa ainda fechado
+    Timer autoRam;
+    DateTime ultimaRamAuto = DateTime.MinValue;
+    ToolStripMenuItem itemModoJogo;
+
+    // Acima do limite escolhido, esvazia a memoria dos outros programas (no
+    // maximo a cada 2 minutos, para nao ficar brigando com o Windows)
+    void VigiarRam()
+    {
+        if (Config.AutoRam <= 0 || (DateTime.Now - ultimaRamAuto).TotalMinutes < 2) return;
+        ulong usado, total;
+        if (Otimizacao.Memoria(out usado, out total) < Config.AutoRam) return;
+        ultimaRamAuto = DateTime.Now;
+        ThreadPool.QueueUserWorkItem(delegate { Otimizacao.LiberarRam(); });
+    }
+
+    void AtualizarMenuJogo()
+    {
+        if (itemModoJogo != null) itemModoJogo.Checked = ModoJogo.Ligado;
+    }
+
+    public static void AlternarModoJogo()
+    {
+        if (ModoJogo.Ligado)
+        {
+            ModoJogo.Desligar();
+            Aviso.Mostrar("Modo jogo desligado", "Energia e prioridade voltaram ao normal", Tema.Suave);
+        }
+        else Aviso.Mostrar("Modo jogo ligado", ModoJogo.Ligar(false), Tema.Sucesso);
+    }
+
+    // Pedido do menu do botao direito (ou do proprio programa)
+    public void ExecutarAcao(string acao)
+    {
+        switch (acao)
+        {
+            case "abrir": Abrir(Janela.PgOtimizacao); return;
+            case "jogo": AlternarModoJogo(); return;
+        }
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string titulo = null, texto = null;
+            Color cor = Tema.Sucesso;
+            try
+            {
+                switch (acao)
+                {
+                    case "limpar":
+                        {
+                            long total = 0;
+                            foreach (Otimizacao.Categoria c in Otimizacao.Categorias())
+                                if (c.MarcadaPadrao && !c.Admin && !c.Lixeira) total += Otimizacao.Limpar(c);
+                            titulo = "Temporários limpos"; texto = Otimizacao.Tamanho(total) + " liberados";
+                            break;
+                        }
+                    case "ram":
+                        titulo = "RAM liberada"; texto = Otimizacao.LiberarRam() + " MB devolvidos ao Windows";
+                        break;
+                    case "cache":
+                        {
+                            int r = Otimizacao.ComoAdmin("cache-ram");
+                            if (r == -1223) return;
+                            titulo = r >= 0 ? "Cache da RAM limpo" : "Não deu para limpar o cache";
+                            texto = r >= 0 ? "A memória em espera foi esvaziada" : "Precisa da permissão de administrador";
+                            if (r < 0) cor = Tema.Perigo;
+                            break;
+                        }
+                    case "lixeira":
+                        {
+                            Otimizacao.Categoria lix = Otimizacao.Categorias().Find(x => x.Lixeira);
+                            titulo = "Lixeira esvaziada"; texto = Otimizacao.Tamanho(Otimizacao.Limpar(lix)) + " liberados";
+                            break;
+                        }
+                    case "explorer":
+                        Otimizacao.ReiniciarExplorer();
+                        titulo = "Explorer reiniciado"; texto = "Barra de tarefas e área de trabalho recarregadas";
+                        break;
+                }
+            }
+            catch (Exception ex) { Log("Erro na ação " + acao + ": " + ex.Message); titulo = "Não deu"; texto = ex.Message; cor = Tema.Perigo; }
+            if (titulo != null) contexto.Post(delegate { Aviso.Mostrar(titulo, texto, cor); }, null);
+        });
     }
 
     ContextMenuStrip CriarMenu()
@@ -5248,6 +5850,10 @@ class App : ApplicationContext
         ToolStripMenuItem config = new ToolStripMenuItem("Configura\u00e7\u00f5es");
         config.Click += delegate { Abrir(Janela.PgConfig); };
 
+        ToolStripMenuItem otimizar = new ToolStripMenuItem("Otimização");
+        otimizar.Click += delegate { Abrir(Janela.PgOtimizacao); };
+        itemModoJogo = new ToolStripMenuItem("Modo jogo");
+        itemModoJogo.Click += delegate { AlternarModoJogo(); };
         ToolStripMenuItem recortar = new ToolStripMenuItem("Recortar parte da tela");
         recortar.Click += delegate { RecortarTela(); };
         ToolStripMenuItem desenhar = new ToolStripMenuItem("Desenhar na tela");
@@ -5298,6 +5904,7 @@ class App : ApplicationContext
 
         menu.Items.AddRange(new ToolStripItem[] {
             abrir, salvos, emotes, recortar, desenhar, config, new ToolStripSeparator(),
+            otimizar, itemModoJogo, new ToolStripSeparator(),
             galeria, salvarClipe, gravar, replay, new ToolStripSeparator(),
             pausar, pasta, new ToolStripSeparator(), limpar, sair });
         return menu;
@@ -5318,6 +5925,7 @@ class App : ApplicationContext
             case Config.AlternarReplay: Replay.DefinirLigado(!ConfigClipe.Ligado); break;
             case Config.Gravar:         Gravacao.Alternar(); break;
             case Config.DesenharNaTela: Desenho.Alternar(); break;
+            case Config.ModoJogo:       AlternarModoJogo(); break;
         }
     }
 
@@ -5743,6 +6351,8 @@ class App : ApplicationContext
         if (Galeria.Atual != null) Galeria.Atual.Close();
         Replay.Parar();
         Gravacao.ParaSair();
+        ModoJogo.Desligar();   // devolve o plano de energia de antes
+        if (autoRam != null) autoRam.Dispose();
         repetir.Dispose();
         limpeza.Dispose();
         bandeja.Visible = false;
@@ -9584,6 +10194,783 @@ class BarraDesenho : Form
     }
 }
 
+// ---------------------------------------------------------------------
+// OTIMIZACAO (v2.4, 01/12/2026): limpeza, RAM, modo jogo, programas
+// ---------------------------------------------------------------------
+// Pedido do dono: uma aba como o menu do SnyX OS, "mais pratica e avancada",
+// pensando no Free Fire no BlueStacks, que depende muito do processador.
+//
+// Regra de seguranca da limpeza (o "Limpar tudo" ja apagou o codigo uma vez):
+// so apaga DENTRO de pastas conhecidas, nunca a pasta em si, nunca segue
+// atalho de pasta (junction/symlink) e pula o que estiver em uso.
+static class Otimizacao
+{
+    // ---- Limpeza ----
+    public class Categoria
+    {
+        public string Nome, Dica, Filtro;
+        public string[] Pastas = new string[0];
+        public bool Admin, Lixeira, MarcadaPadrao = true;
+        public long Bytes = -1;   // -1 = ainda medindo
+        public int Arquivos;
+    }
+
+    public static List<Categoria> Categorias()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string comum = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        List<Categoria> l = new List<Categoria>();
+        l.Add(new Categoria { Nome = "Arquivos temporários", Dica = "A pasta TEMP do seu usuário", Pastas = new[] { Path.GetTempPath() } });
+        l.Add(new Categoria { Nome = "Cache de miniaturas", Dica = "O Explorer recria as miniaturas quando precisar", Pastas = new[] { Path.Combine(local, @"Microsoft\Windows\Explorer") }, Filtro = "thumbcache_*.db" });
+        l.Add(new Categoria { Nome = "Relatórios de erro e despejos", Dica = "Arquivos que ficam depois de um programa travar", Pastas = new[] { Path.Combine(local, "CrashDumps"), Path.Combine(local, @"Microsoft\Windows\WER") } });
+        l.Add(new Categoria { Nome = "Logs do BlueStacks", Dica = "Registros antigos do emulador", Pastas = new[] { Path.Combine(comum, @"BlueStacks_nxt\Logs"), Path.Combine(comum, @"BlueStacks\Logs") }, Filtro = "*.log;*.log.*;*.txt" });
+        l.Add(new Categoria { Nome = "Cache de shaders da placa", Dica = "Libera espaço, mas o jogo recria: pode engasgar nos primeiros minutos. Só use se o jogo estiver com defeito gráfico", Pastas = new[] { Path.Combine(local, @"NVIDIA\DXCache"), Path.Combine(local, @"NVIDIA\GLCache"), Path.Combine(local, "D3DSCache"), Path.Combine(local, @"AMD\DxCache"), Path.Combine(local, @"AMD\DxcCache") }, MarcadaPadrao = false });
+        l.Add(new Categoria { Nome = "Temporários do Windows", Dica = "Windows\\Temp e downloads antigos do Windows Update (pede administrador)", Pastas = new[] { Path.Combine(win, "Temp"), Path.Combine(win, @"SoftwareDistribution\Download") }, Admin = true });
+        // DESMARCADA de proposito: no PC do dono ela tinha 136 GB; esvaziar e
+        // definitivo e nao pode sair de um "Limpar selecionados" distraido
+        l.Add(new Categoria { Nome = "Lixeira", Dica = "Esvazia a Lixeira de todos os discos (não tem volta)", Lixeira = true, MarcadaPadrao = false });
+        return l;
+    }
+
+    static bool PastaSegura(string p)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(p)) return false;
+            string cheia = Path.GetFullPath(p).TrimEnd('\\');
+            if (cheia.Length <= 3) return false;   // nunca a raiz de um disco
+            return Directory.Exists(cheia) && (File.GetAttributes(cheia) & FileAttributes.ReparsePoint) == 0;
+        }
+        catch { return false; }
+    }
+
+    static bool Casa(string nome, string filtro)
+    {
+        if (string.IsNullOrEmpty(filtro)) return true;
+        foreach (string f in filtro.Split(';'))
+        {
+            string padrao = "^" + System.Text.RegularExpressions.Regex.Escape(f).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+            if (System.Text.RegularExpressions.Regex.IsMatch(nome, padrao, System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    // Percorre sem seguir atalhos de pasta. apagar=false so mede.
+    static void Varrer(string pasta, string filtro, bool apagar, ref long bytes, ref int arquivos, int nivel)
+    {
+        if (nivel > 30) return;
+        string[] arqs, subs;
+        try { arqs = Directory.GetFiles(pasta); subs = Directory.GetDirectories(pasta); }
+        catch { return; }
+        foreach (string a in arqs)
+        {
+            try
+            {
+                if (!Casa(Path.GetFileName(a), filtro)) continue;
+                FileInfo fi = new FileInfo(a);
+                long t = fi.Length;
+                if (apagar)
+                {
+                    if ((fi.Attributes & FileAttributes.ReadOnly) != 0) fi.Attributes &= ~FileAttributes.ReadOnly;
+                    fi.Delete();
+                }
+                bytes += t; arquivos++;
+            }
+            catch { }   // em uso ou sem permissao: fica
+        }
+        foreach (string s in subs)
+        {
+            try
+            {
+                if ((File.GetAttributes(s) & FileAttributes.ReparsePoint) != 0) continue;
+                Varrer(s, filtro, apagar, ref bytes, ref arquivos, nivel + 1);
+                if (apagar && string.IsNullOrEmpty(filtro) && Directory.GetFileSystemEntries(s).Length == 0) Directory.Delete(s);
+            }
+            catch { }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct InfoLixeira { public int Tamanho; public long Bytes; public long Itens; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHQueryRecycleBin(string raiz, ref InfoLixeira info);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHEmptyRecycleBin(IntPtr h, string raiz, uint flags);
+
+    public static void Medir(Categoria c)
+    {
+        long b = 0; int n = 0;
+        if (c.Lixeira)
+        {
+            InfoLixeira i = new InfoLixeira(); i.Tamanho = Marshal.SizeOf(typeof(InfoLixeira));
+            if (SHQueryRecycleBin(null, ref i) == 0) { b = i.Bytes; n = (int)i.Itens; }
+        }
+        else foreach (string p in c.Pastas) if (PastaSegura(p)) Varrer(Path.GetFullPath(p), c.Filtro, false, ref b, ref n, 0);
+        c.Bytes = b; c.Arquivos = n;
+    }
+
+    // Devolve quanto saiu de verdade (o que estava em uso fica)
+    public static long Limpar(Categoria c)
+    {
+        long b = 0; int n = 0;
+        if (c.Lixeira)
+        {
+            InfoLixeira i = new InfoLixeira(); i.Tamanho = Marshal.SizeOf(typeof(InfoLixeira));
+            long antes = SHQueryRecycleBin(null, ref i) == 0 ? i.Bytes : 0;
+            SHEmptyRecycleBin(IntPtr.Zero, null, 0x1 | 0x2 | 0x4);   // sem perguntar, sem progresso, sem som
+            return antes;
+        }
+        foreach (string p in c.Pastas) if (PastaSegura(p)) Varrer(Path.GetFullPath(p), c.Filtro, true, ref b, ref n, 0);
+        return b;
+    }
+
+    public static string Tamanho(long b)
+    {
+        if (b < 0) return "medindo...";
+        if (b < 1024 * 1024) return (b / 1024) + " KB";
+        if (b < 1024L * 1024 * 1024) return (b / (1024.0 * 1024)).ToString("0.0", CultureInfo.GetCultureInfo("pt-BR")) + " MB";
+        return (b / (1024.0 * 1024 * 1024)).ToString("0.00", CultureInfo.GetCultureInfo("pt-BR")) + " GB";
+    }
+
+    // ---- Memoria ----
+    [StructLayout(LayoutKind.Sequential)]
+    class EstadoMemoria
+    {
+        public uint Tamanho = 64, Carga;
+        public ulong TotalFisica, LivreFisica, TotalPagina, LivrePagina, TotalVirtual, LivreVirtual, LivreEstendida;
+    }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] EstadoMemoria m);
+
+    // carga 0..100, usado e total em bytes
+    public static int Memoria(out ulong usado, out ulong total)
+    {
+        EstadoMemoria m = new EstadoMemoria();
+        if (!GlobalMemoryStatusEx(m)) { usado = total = 0; return 0; }
+        total = m.TotalFisica; usado = m.TotalFisica - m.LivreFisica;
+        return (int)m.Carga;
+    }
+
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acesso, bool herdar, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", EntryPoint = "K32EmptyWorkingSet")] static extern bool EmptyWorkingSet(IntPtr h);
+
+    // Programas de jogo: nunca tem a memoria esvaziada (dar falta de pagina no
+    // meio da partida e engasgo garantido) e ganham prioridade no modo jogo
+    public static readonly string[] Jogos = { "HD-Player", "HD-Frontend", "Bluestacks", "BlueStacksAppplayerWeb", "dnplayer", "MEmu", "Nox", "FreeFire" };
+
+    public static bool EhJogo(string nome)
+    {
+        foreach (string j in Jogos) if (string.Equals(j, nome, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // Esvazia a memoria em uso dos outros programas (o Windows traz de volta o
+    // que for preciso). Nao precisa de administrador. Devolve MB que sobraram.
+    public static long LiberarRam()
+    {
+        ulong usadoAntes, total, usadoDepois;
+        Memoria(out usadoAntes, out total);
+        int eu = Process.GetCurrentProcess().Id;
+        foreach (Process p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.Id == eu || p.Id <= 4 || EhJogo(p.ProcessName)) continue;
+                IntPtr h = OpenProcess(0x0400 | 0x0100, false, p.Id);   // QUERY_INFORMATION | SET_QUOTA
+                if (h == IntPtr.Zero) continue;
+                EmptyWorkingSet(h);
+                CloseHandle(h);
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        Thread.Sleep(400);
+        Memoria(out usadoDepois, out total);
+        return usadoAntes > usadoDepois ? (long)((usadoAntes - usadoDepois) / (1024 * 1024)) : 0;
+    }
+
+    // ---- Precisa de administrador: roda o proprio programa elevado ----
+    // O Windows pergunta (UAC). Codigo de saida = MB liberados, ou negativo.
+    public static int ComoAdmin(string acao, params string[] extras)
+    {
+        try
+        {
+            StringBuilder a = new StringBuilder("--admin " + acao);
+            foreach (string e in extras) a.Append(" \"").Append(e.Replace("\"", "")).Append('"');
+            ProcessStartInfo i = new ProcessStartInfo(Application.ExecutablePath, a.ToString());
+            i.UseShellExecute = true;
+            i.Verb = "runas";
+            i.WindowStyle = ProcessWindowStyle.Hidden;
+            using (Process p = Process.Start(i))
+            {
+                if (!p.WaitForExit(120000)) return -2;
+                return p.ExitCode;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            if (ex.NativeErrorCode == 1223) return -1223;   // a pessoa disse "Nao"
+            App.Log("Erro ao pedir administrador (" + acao + "): " + ex.Message);
+            return -1;
+        }
+        catch (Exception ex) { App.Log("Erro ao pedir administrador (" + acao + "): " + ex.Message); return -1; }
+    }
+
+    // Chamado pelo Main quando o programa abre com --admin (ja elevado)
+    public static int ExecutarAdmin(string[] args)
+    {
+        string acao = args.Length > 1 ? args[1] : "";
+        try
+        {
+            switch (acao)
+            {
+                case "cache-ram": return LimparCacheRam();
+                case "limpar-sistema":
+                    foreach (Categoria c in Categorias()) if (c.Admin) { long b = Limpar(c); return (int)(b / (1024 * 1024)); }
+                    return 0;
+                case "dns":
+                    {
+                        string s;
+                        return RodarOculto("ipconfig", "/flushdns", out s) == 0 ? 0 : -1;
+                    }
+                case "inicio":   // inicio <chave HKLM> <nome> <0|1>
+                    if (args.Length < 5) return -1;
+                    Inicializacao.GravarAprovacao(Registry.LocalMachine, args[2], args[3], args[4] == "1");
+                    return 0;
+            }
+        }
+        catch (Exception ex) { App.Log("Erro na ação de administrador " + acao + ": " + ex.Message); }
+        return -1;
+    }
+
+    public static int RodarOculto(string exe, string args, out string saida)
+    {
+        saida = "";
+        try
+        {
+            ProcessStartInfo i = new ProcessStartInfo(exe, args);
+            i.UseShellExecute = false; i.CreateNoWindow = true;
+            i.RedirectStandardOutput = true; i.RedirectStandardError = true;
+            using (Process p = Process.Start(i))
+            {
+                saida = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+                p.WaitForExit(30000);
+                return p.ExitCode;
+            }
+        }
+        catch (Exception ex) { saida = ex.Message; return -1; }
+    }
+
+    // Cache da RAM (lista "standby"): o Windows guarda arquivos lidos na RAM
+    // livre. Esvaziar exige o privilegio SeProfileSingleProcessPrivilege.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] struct Privilegio { public int Quantos; public long Luid; public int Atributos; }
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, int acesso, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string sistema, string nome, out long luid);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool tudo, ref Privilegio novo, int tam, IntPtr antigo, IntPtr tamAntigo);
+    [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int classe, ref int info, int tam);
+
+    static int LimparCacheRam()
+    {
+        IntPtr token;
+        if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x20 | 0x8, out token)) return -1;
+        Privilegio p = new Privilegio { Quantos = 1, Atributos = 2 };
+        LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out p.Luid);
+        AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero);
+        CloseHandle(token);
+        ulong antes, total, depois;
+        Memoria(out antes, out total);
+        int cmd = 4;   // MemoryPurgeStandbyList
+        int r = NtSetSystemInformation(80, ref cmd, 4);   // SystemMemoryListInformation
+        if (r != 0) return -1;
+        Thread.Sleep(300);
+        Memoria(out depois, out total);
+        // a lista standby conta como "disponivel": o ganho aparece no cache, nao no "usado"
+        return 0;
+    }
+
+    // ---- Explorer ----
+    public static void ReiniciarExplorer()
+    {
+        foreach (Process p in Process.GetProcessesByName("explorer"))
+        {
+            try { p.Kill(); p.WaitForExit(5000); } catch { }
+            p.Dispose();
+        }
+        Thread.Sleep(800);
+        // o Windows costuma reabrir sozinho; se nao reabriu, abre
+        if (Process.GetProcessesByName("explorer").Length == 0)
+            try { Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")); } catch { }
+    }
+
+    // ---- Xbox Game Bar (gravacao em segundo plano gasta CPU/GPU) ----
+    public static bool GameDvrLigado()
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore"))
+                return k == null || Convert.ToInt32(k.GetValue("GameDVR_Enabled", 1)) != 0;
+        }
+        catch { return true; }
+    }
+
+    public static void DefinirGameDvr(bool ligado)
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"System\GameConfigStore"))
+                k.SetValue("GameDVR_Enabled", ligado ? 1 : 0, RegistryValueKind.DWord);
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\GameDVR"))
+                k.SetValue("AppCaptureEnabled", ligado ? 1 : 0, RegistryValueKind.DWord);
+        }
+        catch (Exception ex) { App.Log("Erro ao mudar o Game DVR: " + ex.Message); }
+    }
+
+    // ---- Programas pesados ----
+    public class Programa
+    {
+        public string Nome, Titulo;
+        public int Quantos;
+        public double Cpu;     // % do processador inteiro
+        public long RamMb;
+        public bool Protegido;
+    }
+
+    static readonly string[] Protegidos =
+    {
+        "System", "Idle", "Registry", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm",
+        "explorer", "fontdrvhost", "sihost", "ctfmon", "audiodg", "Memory Compression", "spoolsv", "SearchHost",
+        "StartMenuExperienceHost", "ShellExperienceHost", "TextInputHost", "RuntimeBroker", "conhost", "dllhost",
+        "taskhostw", "WmiPrvSE", "MsMpEng", "NisSrv", "SecurityHealthService", "TrajadoTools", "ffmpeg"
+    };
+
+    public static bool EhProtegido(string nome)
+    {
+        foreach (string p in Protegidos) if (string.Equals(p, nome, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // Duas leituras com intervalo: o tempo de CPU gasto no meio vira %.
+    // Agrupa por nome (o Chrome tem dezenas de processos).
+    public static List<Programa> Pesados(int intervaloMs)
+    {
+        Dictionary<int, TimeSpan> cpu0 = new Dictionary<int, TimeSpan>();
+        int sessao = Process.GetCurrentProcess().SessionId;
+        foreach (Process p in Process.GetProcesses())
+        {
+            try { if (p.SessionId == sessao) cpu0[p.Id] = p.TotalProcessorTime; } catch { }
+            p.Dispose();
+        }
+        Stopwatch sw = Stopwatch.StartNew();
+        Thread.Sleep(intervaloMs);
+        double ms = sw.Elapsed.TotalMilliseconds * Environment.ProcessorCount;
+        Dictionary<string, Programa> grupos = new Dictionary<string, Programa>(StringComparer.OrdinalIgnoreCase);
+        foreach (Process p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.SessionId != sessao) continue;
+                TimeSpan antes;
+                double uso = cpu0.TryGetValue(p.Id, out antes) ? (p.TotalProcessorTime - antes).TotalMilliseconds / ms * 100 : 0;
+                Programa g;
+                if (!grupos.TryGetValue(p.ProcessName, out g))
+                {
+                    g = new Programa { Nome = p.ProcessName, Protegido = EhProtegido(p.ProcessName) };
+                    grupos[p.ProcessName] = g;
+                }
+                g.Quantos++;
+                g.Cpu += Math.Max(0, uso);
+                g.RamMb += p.PrivateMemorySize64 / (1024 * 1024);
+                if (string.IsNullOrEmpty(g.Titulo)) { try { g.Titulo = p.MainWindowTitle; } catch { } }
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        List<Programa> l = new List<Programa>(grupos.Values);
+        l.Sort((a, b) => (b.Cpu * 40 + b.RamMb).CompareTo(a.Cpu * 40 + a.RamMb));
+        return l;
+    }
+
+    // Fecha todos os processos com esse nome. Devolve quantos fechou.
+    public static int Fechar(string nome)
+    {
+        if (EhProtegido(nome)) return 0;
+        int n = 0;
+        foreach (Process p in Process.GetProcessesByName(nome))
+        {
+            try { p.Kill(); n++; } catch { }
+            p.Dispose();
+        }
+        return n;
+    }
+}
+
+// Programas que abrem com o Windows. Liga/desliga do mesmo jeito que o
+// Gerenciador de Tarefas (chave StartupApproved): nada e apagado, so marcado.
+static class Inicializacao
+{
+    public class Entrada
+    {
+        public string Nome, Comando, Origem;   // Origem: "HKCU", "HKLM", "HKLM32", "Pasta"
+        public bool Ligado, PrecisaAdmin;
+    }
+
+    const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string Run32 = @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+    const string Aprovado = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\";
+
+    public static List<Entrada> Listar()
+    {
+        List<Entrada> l = new List<Entrada>();
+        Ler(l, Registry.CurrentUser, Run, "Run", "HKCU", false);
+        Ler(l, Registry.LocalMachine, Run, "Run", "HKLM", true);
+        Ler(l, Registry.LocalMachine, Run32, "Run32", "HKLM32", true);
+        try
+        {
+            string pasta = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+            foreach (string f in Directory.GetFiles(pasta))
+            {
+                if (Path.GetFileName(f).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                l.Add(new Entrada { Nome = Path.GetFileName(f), Comando = f, Origem = "Pasta", Ligado = Ligado(Registry.CurrentUser, "StartupFolder", Path.GetFileName(f)) });
+            }
+        }
+        catch { }
+        // o proprio Trajado Tools tem chave na engrenagem
+        l.RemoveAll(e => e.Nome.Equals("TrajadoTools", StringComparison.OrdinalIgnoreCase));
+        return l;
+    }
+
+    static void Ler(List<Entrada> l, RegistryKey raiz, string caminho, string aprov, string origem, bool admin)
+    {
+        try
+        {
+            using (RegistryKey k = raiz.OpenSubKey(caminho))
+            {
+                if (k == null) return;
+                foreach (string n in k.GetValueNames())
+                {
+                    if (string.IsNullOrEmpty(n)) continue;
+                    l.Add(new Entrada { Nome = n, Comando = Convert.ToString(k.GetValue(n)), Origem = origem, PrecisaAdmin = admin, Ligado = Ligado(raiz, aprov, n) });
+                }
+            }
+        }
+        catch { }
+    }
+
+    static bool Ligado(RegistryKey raiz, string aprov, string nome)
+    {
+        try
+        {
+            using (RegistryKey k = raiz.OpenSubKey(Aprovado + aprov))
+            {
+                byte[] v = k == null ? null : k.GetValue(nome) as byte[];
+                return v == null || v.Length == 0 || (v[0] & 1) == 0;   // 02 = ligado, 03 = desligado
+            }
+        }
+        catch { return true; }
+    }
+
+    public static string ChaveAprovacao(Entrada e)
+    {
+        return e.Origem == "Pasta" ? "StartupFolder" : e.Origem == "HKLM32" ? "Run32" : "Run";
+    }
+
+    public static void GravarAprovacao(RegistryKey raiz, string aprov, string nome, bool ligar)
+    {
+        using (RegistryKey k = raiz.CreateSubKey(Aprovado + aprov))
+        {
+            byte[] v = new byte[12];
+            v[0] = (byte)(ligar ? 2 : 3);
+            if (!ligar) BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(v, 4);
+            k.SetValue(nome, v, RegistryValueKind.Binary);
+        }
+    }
+
+    // true = deu certo
+    public static bool Definir(Entrada e, bool ligar)
+    {
+        if (!e.PrecisaAdmin)
+        {
+            try { GravarAprovacao(Registry.CurrentUser, ChaveAprovacao(e), e.Nome, ligar); e.Ligado = ligar; return true; }
+            catch (Exception ex) { App.Log("Erro ao mudar a inicialização: " + ex.Message); return false; }
+        }
+        bool ok = Otimizacao.ComoAdmin("inicio", ChaveAprovacao(e), e.Nome, ligar ? "1" : "0") == 0;
+        if (ok) e.Ligado = ligar;
+        return ok;
+    }
+}
+
+// MODO JOGO: tudo que ajuda o processador a entregar FPS no BlueStacks, e
+// desfaz ao desligar. Fica no programa principal (prioridade e o relogio de
+// 0,5 ms valem enquanto ele esta aberto).
+static class ModoJogo
+{
+    public static bool Ligado { get; private set; }
+    public static bool LigadoSozinho { get; private set; }
+    public static string PlanoUsado = "";
+    public static event Action Mudou;
+    static string planoAnterior;
+    static Timer vigia;
+
+    [DllImport("ntdll.dll")] static extern int NtSetTimerResolution(int desejado, bool definir, out int atual);
+
+    public const string AltoDesempenho = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+    public const string DesempenhoMaximo = "e9a42b02-d5df-448d-aa00-03f14749eb61";
+
+    public static void Iniciar()
+    {
+        if (vigia != null) return;
+        vigia = new Timer();
+        vigia.Interval = 5000;
+        vigia.Tick += delegate { Vigiar(); };
+        vigia.Start();
+    }
+
+    // A cada 5 s: liga sozinho quando o jogo abre (se pedido) e reaplica a
+    // prioridade (o BlueStacks pode ter sido aberto depois do modo jogo)
+    static void Vigiar()
+    {
+        bool jogoAberto = JogoAberto();
+        if (!Ligado && Config.ModoJogoAuto && jogoAberto) { Ligar(true); return; }
+        if (Ligado && LigadoSozinho && !jogoAberto) { Desligar(); return; }
+        if (Ligado) Prioridade(true);
+    }
+
+    public static bool JogoAberto()
+    {
+        foreach (string j in Otimizacao.Jogos)
+        {
+            Process[] ps = Process.GetProcessesByName(j);
+            bool tem = ps.Length > 0;
+            foreach (Process p in ps) p.Dispose();
+            if (tem) return true;
+        }
+        return false;
+    }
+
+    public static void Alternar() { if (Ligado) Desligar(); else Ligar(false); }
+
+    // Devolve o resumo do que fez (para o aviso)
+    public static string Ligar(bool sozinho)
+    {
+        if (Ligado) return "já estava ligado";
+        Ligado = true;
+        LigadoSozinho = sozinho;
+        List<string> feito = new List<string>();
+        try
+        {
+            planoAnterior = PlanoAtivo();
+            string melhor = MelhorPlano();
+            if (melhor == null) { planoAnterior = null; feito.Add("energia já em desempenho (" + PlanoUsado + ")"); }
+            else if (!melhor.Equals(planoAnterior, StringComparison.OrdinalIgnoreCase))
+            {
+                string s;
+                if (Otimizacao.RodarOculto("powercfg", "/setactive " + melhor, out s) == 0) feito.Add("energia: " + PlanoUsado);
+                else planoAnterior = null;
+            }
+        }
+        catch (Exception ex) { App.Log("Modo jogo (energia): " + ex.Message); }
+        int atual;
+        try { if (NtSetTimerResolution(5000, true, out atual) == 0) feito.Add("relógio 0,5 ms"); } catch { }
+        if (Prioridade(true) > 0) feito.Add("jogo em prioridade alta");
+        int fechados = 0;
+        foreach (string n in Config.FecharNoJogo) fechados += Otimizacao.Fechar(n);
+        if (fechados > 0) feito.Add(fechados + " programa(s) fechado(s)");
+        ThreadPool.QueueUserWorkItem(delegate { Otimizacao.LiberarRam(); });
+        feito.Add("RAM liberada");
+        if (Mudou != null) Mudou();
+        return string.Join(Tema.Ponto, feito.ToArray());
+    }
+
+    public static void Desligar()
+    {
+        if (!Ligado) return;
+        Ligado = false;
+        LigadoSozinho = false;
+        try
+        {
+            if (!string.IsNullOrEmpty(planoAnterior))
+            {
+                string s;
+                Otimizacao.RodarOculto("powercfg", "/setactive " + planoAnterior, out s);
+            }
+        }
+        catch { }
+        int atual;
+        try { NtSetTimerResolution(5000, false, out atual); } catch { }
+        Prioridade(false);
+        if (Mudou != null) Mudou();
+    }
+
+    // Quantos processos de jogo mudaram
+    static int Prioridade(bool alta)
+    {
+        int n = 0;
+        foreach (string j in Otimizacao.Jogos)
+            foreach (Process p in Process.GetProcessesByName(j))
+            {
+                try
+                {
+                    ProcessPriorityClass quer = alta ? ProcessPriorityClass.High : ProcessPriorityClass.Normal;
+                    if (p.PriorityClass != quer) p.PriorityClass = quer;
+                    n++;
+                }
+                catch { }
+                p.Dispose();
+            }
+        return n;
+    }
+
+    public static string PlanoAtivo()
+    {
+        string s;
+        Otimizacao.RodarOculto("powercfg", "/getactivescheme", out s);
+        System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(s, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+        return m.Success ? m.Value : null;
+    }
+
+    // Nota de cada plano pelo nome. 2 ou mais = ja e de desempenho.
+    // No PC do dono (01/12/2026): SnyX OS (ativo), Bitsum Highest Performance,
+    // Alto desempenho, Equilibrado, Economia de energia.
+    public static int Nota(string guid, string nome)
+    {
+        string n = (nome ?? "").ToLowerInvariant();
+        if (n.Contains("bitsum") || n.Contains("highest")) return 4;
+        if (guid.Equals(DesempenhoMaximo, StringComparison.OrdinalIgnoreCase) || n.Contains("máximo") || n.Contains("maximo") || n.Contains("ultimate")) return 3;
+        if (n.Contains("snyx")) return 3;
+        if (guid.Equals(AltoDesempenho, StringComparison.OrdinalIgnoreCase) || n.Contains("alto desempenho") || n.Contains("high performance")) return 2;
+        if (n.Contains("equilibrado") || n.Contains("balanced")) return 0;
+        if (n.Contains("economia") || n.Contains("saver")) return -1;
+        return 1;   // plano personalizado desconhecido
+    }
+
+    // null = o plano ativo ja e de desempenho: nao troca (um plano do SnyX ou
+    // do Bitsum ja vem ajustado; trocar podia piorar). Senao, o de nota maior;
+    // sem nenhum de desempenho, cria o "Desempenho maximo" escondido do Windows.
+    public static string MelhorPlano()
+    {
+        string lista;
+        Otimizacao.RodarOculto("powercfg", "/list", out lista);
+        string ativo = PlanoAtivo() ?? "";
+        string alto = null, nomeAlto = null;
+        int notaAlto = int.MinValue, notaAtivo = int.MinValue;
+        foreach (string linha in lista.Split('\n'))
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(linha, "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\\s*\\((.+?)\\)");
+            if (!m.Success) continue;
+            string guid = m.Groups[1].Value, nome = m.Groups[2].Value;
+            int nota = Nota(guid, nome);
+            if (guid.Equals(ativo, StringComparison.OrdinalIgnoreCase)) { notaAtivo = nota; PlanoUsado = nome; }
+            if (nota > notaAlto) { notaAlto = nota; alto = guid; nomeAlto = nome; }
+        }
+        if (notaAtivo >= 2) return null;
+        if (notaAlto >= 2) { PlanoUsado = nomeAlto; return alto; }
+        string criado;
+        if (Otimizacao.RodarOculto("powercfg", "-duplicatescheme " + DesempenhoMaximo, out criado) == 0)
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(criado, "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\\s*\\((.+?)\\)");
+            if (m.Success) { PlanoUsado = m.Groups[2].Value; return m.Groups[1].Value; }
+        }
+        return alto;
+    }
+}
+
+// Submenu "Trajado Tools" no botao direito da area de trabalho (HKCU, sem
+// administrador). Cada item chama o programa com --acao; se ele ja estiver
+// aberto, o pedido chega pelo canal abaixo e quem faz e o programa aberto.
+static class MenuDireito
+{
+    const string Chave = @"Software\Classes\DesktopBackground\Shell\TrajadoTools";
+
+    public static readonly string[,] Itens =
+    {
+        { "01limpar",   "Limpar arquivos temporários", "limpar" },
+        { "02ram",      "Liberar RAM", "ram" },
+        { "03cache",    "Limpar cache da RAM (administrador)", "cache" },
+        { "04jogo",     "Modo jogo: ligar ou desligar", "jogo" },
+        { "05lixeira",  "Esvaziar Lixeira", "lixeira" },
+        { "06explorer", "Reiniciar o Windows Explorer", "explorer" },
+        { "07abrir",    "Abrir a otimização", "abrir" },
+    };
+
+    public static void Aplicar(bool mostrar)
+    {
+        try
+        {
+            if (!mostrar) { Registry.CurrentUser.DeleteSubKeyTree(Chave, false); return; }
+            string exe = Application.ExecutablePath;
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Chave))
+            {
+                k.SetValue("MUIVerb", "Trajado Tools");
+                k.SetValue("Icon", "\"" + exe + "\",0");
+                k.SetValue("SubCommands", "");
+                for (int i = 0; i < Itens.GetLength(0); i++)
+                    using (RegistryKey s = k.CreateSubKey(@"shell\" + Itens[i, 0]))
+                    {
+                        s.SetValue("MUIVerb", Itens[i, 1]);
+                        if (Itens[i, 2] == "cache") s.SetValue("HasLUAShield", "");
+                        if (Itens[i, 2] == "abrir") s.SetValue("CommandFlags", 0x20, RegistryValueKind.DWord);   // linha antes
+                        using (RegistryKey c = s.CreateSubKey("command"))
+                            c.SetValue("", "\"" + exe + "\" --acao " + Itens[i, 2]);
+                    }
+            }
+        }
+        catch (Exception ex) { App.Log("Erro no menu do botão direito: " + ex.Message); }
+    }
+
+    public static bool Instalado()
+    {
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Chave)) return k != null; }
+        catch { return false; }
+    }
+}
+
+// Canal entre o programa aberto e o que o menu do botao direito abre.
+// Nome com o usuario: duas contas logadas nao se misturam.
+static class CanalAcoes
+{
+    public static string Sufixo = "";   // o teste usa outro nome para nao falar com o programa aberto
+    static string Nome { get { return "TrajadoTools-acoes-" + Environment.UserName + Sufixo; } }
+
+    public static bool Enviar(string acao)
+    {
+        try
+        {
+            using (System.IO.Pipes.NamedPipeClientStream c = new System.IO.Pipes.NamedPipeClientStream(".", Nome, System.IO.Pipes.PipeDirection.Out))
+            {
+                c.Connect(3000);
+                byte[] b = Encoding.UTF8.GetBytes(acao);
+                c.Write(b, 0, b.Length);
+                c.Flush();
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    public static void Ouvir(Action<string> chegou)
+    {
+        Thread t = new Thread(delegate()
+        {
+            while (true)
+            {
+                try
+                {
+                    using (System.IO.Pipes.NamedPipeServerStream s = new System.IO.Pipes.NamedPipeServerStream(Nome, System.IO.Pipes.PipeDirection.In, 1))
+                    {
+                        s.WaitForConnection();
+                        byte[] buf = new byte[256];
+                        int n = s.Read(buf, 0, buf.Length);
+                        string acao = Encoding.UTF8.GetString(buf, 0, Math.Max(0, n)).Trim();
+                        if (acao.Length > 0 && acao.Length < 40) chegou(acao);
+                    }
+                }
+                catch (Exception ex) { App.Log("Canal de ações: " + ex.Message); Thread.Sleep(1000); }
+            }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+}
+
 // Janelas que nao devem aparecer nos clipes, gravacoes e prints (Windows 10 2004+)
 static class Capturas
 {
@@ -11190,10 +12577,20 @@ static class Programa
         Teste.Rodar(args);
         return;
 #else
+        // Acao de administrador (o proprio programa, aberto elevado pelo UAC)
+        if (args.Length > 1 && args[0] == "--admin") { Environment.Exit(Otimizacao.ExecutarAdmin(args)); return; }
+        // Pedido do menu do botao direito
+        string acao = args.Length > 1 && args[0] == "--acao" ? args[1] : null;
+
         bool primeiro;
         using (System.Threading.Mutex unico = new System.Threading.Mutex(true, "ClipHistoricoExe", out primeiro))
         {
-            if (!primeiro) return;   // ja esta aberto
+            if (!primeiro)   // ja esta aberto: quem faz e ele
+            {
+                if (acao != null) CanalAcoes.Enviar(acao);
+                return;
+            }
+            App.AcaoInicial = acao;
 
             System.Threading.Mutex antigo;
             if (System.Threading.Mutex.TryOpenExisting("ClipHistoricoPS", out antigo))

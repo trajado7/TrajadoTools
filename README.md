@@ -1,6 +1,6 @@
 # Trajado Tools
 
-Área de transferência, prints, clipes, gravação de tela e desenho na tela para Windows, para quem usa uma instalação sem o `Win + V`, sem ferramenta de captura e sem a sobreposição da NVIDIA. Leve, em um único arquivo C#, sem nada para instalar além do que já vem no Windows (e do ffmpeg, para os vídeos).
+Área de transferência, prints, clipes, gravação de tela, desenho na tela e otimização do PC para Windows, para quem usa uma instalação sem o `Win + V`, sem ferramenta de captura e sem a sobreposição da NVIDIA. Leve, em um único arquivo C#, sem nada para instalar além do que já vem no Windows (e do ffmpeg, para os vídeos).
 
 Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pastas antigas são renomeadas sozinhas e nada se perde.
 
@@ -20,6 +20,13 @@ Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pas
 - **Editor de clipes:** um clique num clipe ou gravação da galeria abre o editor. Toca o vídeo (Espaço ou clique nele) e repete só o trecho escolhido. Arraste as alças da linha do tempo ou use `I` e `O` para marcar início e fim; `←` e `→` andam um quadro e, com `Shift`, 1 segundo. Dá para mudar o volume (0 a 200%) ou tirar o som. **Salvar como novo** (`Ctrl + S`) põe o corte ao lado do original; **Substituir original** troca o arquivo e manda o original para a Lixeira. O corte é instantâneo e sem perder qualidade, porque o vídeo é copiado sem recodificar: o início encaixa no quadro-chave mais perto (os clipes têm um por segundo). O vídeo toca pelo Windows Media Player que já vem no Windows; sem ele, o clipe abre no player.
 - **Remover trechos do meio (v2.1):** no editor, **Remover trecho** (`R`) tira um pedaço do meio sem mexer no resto: o primeiro aperto marca o começo, o segundo marca o fim, e o pedaço fica vermelho na linha do tempo. Dá para remover vários; o botão direito num trecho vermelho devolve ele, **Desfazer** (`Ctrl + Z`) devolve o último e `Esc` cancela uma marcação pela metade. Tocando, o editor pula os trechos removidos, para mostrar como vai ficar. Ao salvar, os pedaços que sobraram são emendados no quadro exato; nesse caso o vídeo é recodificado (pela placa de vídeo, quando ela aceita), porque sem recodificar a emenda só poderia cair num quadro-chave. Salvando, o editor mostra a porcentagem (uma gravação de 5 min leva ~30 s na placa NVIDIA); fechar no meio não fecha — fechar de novo em até 4 s cancela, e as marcações ficam no editor se der erro (v2.2).
 - **Desenhar na tela (v2.3):** `Ctrl + Alt + D` abre uma camada transparente por cima do monitor onde está o mouse, para riscar enquanto grava um tutorial. Caneta (`P`, `Shift` faz linha reta), marca-texto translúcido (`M`), seta (`A`), retângulo (`R`) e círculo (`C`), 6 cores (`1` a `6`) e espessura pela rodinha do mouse. `Ctrl + Z` ou o botão direito desfazem, `Delete` limpa e `Esc` fecha e apaga tudo. Apertar `Ctrl + Alt + D` de novo deixa o desenho na tela e o clique passa para os programas (para continuar usando o PC); mais uma vez volta a desenhar. O desenho sai nas gravações e nos clipes; a barra de ferramentas não.
+- **Otimização (v2.4):** quarta aba da janela principal (e submenu **Trajado Tools** no botão direito da área de trabalho).
+  - **Modo jogo** (`Ctrl + Alt + G`): pensado para emulador (BlueStacks) e jogos que dependem do processador. Põe o plano de energia em desempenho (se o ativo já for de desempenho, como SnyX OS, Bitsum ou Alto desempenho, mantém), o jogo em prioridade alta, o relógio do Windows em 0,5 ms, libera a RAM dos outros programas (o jogo não é tocado) e fecha os programas marcados com ★. Desligar desfaz tudo. Pode ligar sozinho quando o BlueStacks abrir.
+  - **Memória RAM:** uso ao vivo, **Liberar RAM** (esvazia a memória em uso dos outros programas, sem administrador), **Limpar cache da RAM** (memória em espera; pede administrador) e limpeza automática acima de 75 a 90%.
+  - **Limpeza com tamanho:** temporários, miniaturas, relatórios de erro, logs do BlueStacks, cache de shaders, temporários do Windows (administrador) e Lixeira, cada um com o espaço que ocupa. Só apaga dentro dessas pastas, pula o que estiver em uso e nunca segue atalho de pasta. Lixeira e shaders vêm desmarcados.
+  - **Programas que mais pesam:** CPU e memória somando as janelas de cada programa, com **Fechar** (confirma no próprio botão) e ★ para fechar no modo jogo. Programas do Windows ficam de fora.
+  - **Abrem com o Windows:** liga e desliga como o Gerenciador de Tarefas (nada é apagado).
+  - **Ferramentas:** limpar cache de DNS, reiniciar o Explorer, esvaziar Lixeira, desligar a gravação em segundo plano do Xbox Game Bar e dicas de configuração do BlueStacks.
 - **Galeria (`Alt + Z`):** prints, clipes e gravações numa tela só, separados por dia, com o replay, a gravação e as configurações no topo. Um clique abre (vídeo no editor de clipes, print no editor de imagem); o botão direito também tem **Assistir no player**.
   - **Selecionar vários:** arraste um retângulo com o mouse (a tela rola sozinha perto da borda), clique no círculo do canto, use `Ctrl + clique`, `Shift + clique` ou `Ctrl + A`.
   - **Com a seleção:** copiar (cola como arquivos no WhatsApp, Discord ou numa pasta), mostrar na pasta, mandar para a Lixeira (`Delete`) ou **excluir permanentemente** (`Shift + Delete`, pede confirmação).
@@ -39,6 +46,7 @@ Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pas
 | Iniciar ou parar a gravação | `Alt + F9` |
 | Ligar ou desligar o replay | `Alt + Shift + F10` |
 | Desenhar na tela | `Ctrl + Alt + D` |
+| Ligar ou desligar o modo jogo | `Ctrl + Alt + G` |
 
 No Histórico e nos Salvos, um clique mostra o item e o duplo clique (ou Enter) copia, cola e fecha.
 
@@ -74,7 +82,7 @@ csc /target:exe /platform:x86 /define:TESTE /resource:emojis.gz,emojis.gz /out:t
 teste.exe <pasta para os arquivos de teste>
 ```
 
-`teste.exe <pasta> editor` testa o editor de clipes: monta um clipe como o replay faz, confere os quadros-chave lidos do .mp4 contra os do ffmpeg, corta, muda o volume, remove trechos do meio (e confere que som e vídeo saem com a mesma duração), abre a janela fora da tela (sem tirar o foco de ninguém) e salva fotos dela. `teste.exe <pasta> desenho` testa o desenho na tela (ferramentas, cores, desfazer, o modo que deixa o clique passar) numa janela fora da tela. `teste.exe <pasta> icone` gera o `icone.ico`.
+`teste.exe <pasta> editor` testa o editor de clipes: monta um clipe como o replay faz, confere os quadros-chave lidos do .mp4 contra os do ffmpeg, corta, muda o volume, remove trechos do meio (e confere que som e vídeo saem com a mesma duração), abre a janela fora da tela (sem tirar o foco de ninguém) e salva fotos dela. `teste.exe <pasta> otimizacao` testa a limpeza numa pasta de teste (com arquivo em uso e um atalho de pasta apontando para fora, que não pode ser seguido), memória, lista de programas, planos de energia (só lendo), o menu do botão direito e a aba. `teste.exe <pasta> desenho` testa o desenho na tela (ferramentas, cores, desfazer, o modo que deixa o clique passar) numa janela fora da tela. `teste.exe <pasta> icone` gera o `icone.ico`.
 
 Deixe o mouse no monitor principal: o editor e a galeria abrem na tela do mouse, e os testes do editor contam com uma tela larga.
 

@@ -1133,6 +1133,91 @@ static class Teste
         TestarSalvamentoLongo(pasta);
     }
 
+    // ---- v2.4: otimizacao (sem mexer de verdade no PC: limpeza numa pasta de teste) ----
+    static void TestarOtimizacao(string saida)
+    {
+        string raiz = Path.Combine(saida, "otim");
+        string saidaCmd;
+        if (Directory.Exists(raiz)) Otimizacao.RodarOculto("cmd", "/c rmdir /s /q \"" + raiz + "\"", out saidaCmd);
+        string dir = Path.Combine(raiz, "limpar"), fora = Path.Combine(raiz, "fora");
+        Directory.CreateDirectory(Path.Combine(dir, "sub"));
+        Directory.CreateDirectory(fora);
+        File.WriteAllBytes(Path.Combine(dir, "a.tmp"), new byte[10000]);
+        File.WriteAllBytes(Path.Combine(dir, @"sub\b.log"), new byte[2000]);
+        File.WriteAllBytes(Path.Combine(dir, @"sub\c.txt"), new byte[3000]);
+        File.WriteAllText(Path.Combine(fora, "importante.txt"), "nao pode sumir");
+        Otimizacao.RodarOculto("cmd", "/c mklink /J \"" + Path.Combine(dir, "atalho") + "\" \"" + fora + "\"", out saidaCmd);
+        Ok(Directory.Exists(Path.Combine(dir, "atalho")), "otim: atalho de pasta criado para o teste");
+        string emUso = Path.Combine(dir, "em-uso.tmp");
+        using (FileStream preso = new FileStream(emUso, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            preso.Write(new byte[500], 0, 500); preso.Flush();
+            Otimizacao.Categoria so = new Otimizacao.Categoria { Nome = "so log", Pastas = new[] { dir }, Filtro = "*.log" };
+            Ok(Otimizacao.Limpar(so) == 2000 && !File.Exists(Path.Combine(dir, @"sub\b.log")) && File.Exists(Path.Combine(dir, @"sub\c.txt")), "otim: filtro apaga só o que casa");
+            Otimizacao.Categoria c = new Otimizacao.Categoria { Nome = "teste", Pastas = new[] { dir } };
+            Otimizacao.Medir(c);
+            Ok(c.Bytes == 13500 && c.Arquivos == 3, "otim: mede sem entrar no atalho de pasta (" + c.Bytes + " bytes, " + c.Arquivos + " arquivos)");
+            long saiu = Otimizacao.Limpar(c);
+            Ok(saiu == 13000, "otim: limpou o que não estava em uso (" + saiu + ")");
+            Ok(File.Exists(emUso), "otim: arquivo em uso ficou");
+            Ok(File.Exists(Path.Combine(fora, "importante.txt")), "otim: NÃO apagou nada fora (atalho de pasta não é seguido)");
+            Ok(!Directory.Exists(Path.Combine(dir, "sub")) && Directory.Exists(dir), "otim: subpasta vazia sai, a pasta escolhida fica");
+        }
+        Otimizacao.Categoria raizDisco = new Otimizacao.Categoria { Nome = "raiz", Pastas = new[] { @"C:\" } };
+        Otimizacao.Medir(raizDisco);
+        Ok(raizDisco.Bytes == 0, "otim: raiz de disco é recusada");
+        Ok(Otimizacao.Tamanho(1536L * 1024 * 1024) == "1,50 GB" && Otimizacao.Tamanho(-1) == "medindo...", "otim: tamanho na tela");
+        Ok(Otimizacao.Categorias().Count >= 6, "otim: categorias de limpeza");
+
+        ulong usado, total;
+        int pct = Otimizacao.Memoria(out usado, out total);
+        Ok(pct > 0 && pct < 100 && total > 1073741824UL, "otim: memória " + pct + "% de " + (total / 1073741824.0).ToString("0.0") + " GB");
+        Stopwatch sw = Stopwatch.StartNew();
+        List<Otimizacao.Programa> pesados = Otimizacao.Pesados(400);
+        Ok(pesados.Count > 5, "otim: lista de programas (" + pesados.Count + ") em " + sw.ElapsedMilliseconds + " ms");
+        Ok(Otimizacao.EhProtegido("svchost") && Otimizacao.EhProtegido("explorer") && Otimizacao.Fechar("csrss") == 0, "otim: programas do Windows protegidos");
+        Ok(Otimizacao.EhJogo("HD-Player") && Otimizacao.EhJogo("hd-player"), "otim: BlueStacks reconhecido como jogo");
+        List<Inicializacao.Entrada> ini = Inicializacao.Listar();
+        Console.WriteLine("inicializacao: " + ini.Count + " entrada(s)");
+        Ok(!ini.Exists(e => e.Nome.Equals("TrajadoTools", StringComparison.OrdinalIgnoreCase)), "otim: o próprio Trajado Tools não aparece na lista");
+        string plano = ModoJogo.PlanoAtivo();
+        Ok(plano != null && plano.Length == 36, "otim: lê o plano de energia ativo (" + plano + ")");
+        Ok(ModoJogo.Nota("x", "Bitsum Highest Performance") == 4 && ModoJogo.Nota("x", "SnyX OS") == 3 &&
+           ModoJogo.Nota(ModoJogo.AltoDesempenho, "Alto desempenho") == 2 && ModoJogo.Nota("x", "Equilibrado") == 0, "otim: nota dos planos de energia");
+        // so le: com um plano de desempenho ativo, nao troca nem cria nada
+        string escolhido = ModoJogo.MelhorPlano();
+        Console.WriteLine("plano que o modo jogo usaria: " + (escolhido ?? "nenhum (mantém " + ModoJogo.PlanoUsado + ")"));
+        Ok(plano != "77777777-7777-7777-7777-444444444447" || escolhido == null, "otim: com o SnyX OS ativo, o modo jogo mantém o plano");
+
+        bool antes = MenuDireito.Instalado();
+        MenuDireito.Aplicar(true);
+        string cmdLimpar = null;
+        using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\DesktopBackground\Shell\TrajadoTools\shell\01limpar\command"))
+            if (k != null) cmdLimpar = Convert.ToString(k.GetValue(""));
+        Ok(cmdLimpar != null && cmdLimpar.EndsWith("--acao limpar"), "otim: menu do botão direito registrado: " + cmdLimpar);
+        if (!antes) MenuDireito.Aplicar(false);
+
+        CanalAcoes.Sufixo = "-teste";
+        string recebido = null;
+        CanalAcoes.Ouvir(delegate(string a) { recebido = a; });
+        Esperar(delegate { return false; }, 300);
+        Ok(CanalAcoes.Enviar("ram") && Esperar(delegate { return recebido == "ram"; }, 3000), "otim: o pedido do botão direito chega no programa aberto");
+
+        // a aba na janela
+        WindowsFormsSynchronizationContext ctx = new WindowsFormsSynchronizationContext();
+        System.Threading.SynchronizationContext.SetSynchronizationContext(ctx);
+        Nucleo nuc = new Nucleo();
+        Janela j = new Janela(nuc, Janela.PgOtimizacao);
+        j.Location = new Point(-3000, -3000);
+        j.Show();
+        j.Location = new Point(-3000, -3000);
+        Ok(j.Pagina == Janela.PgOtimizacao, "otim: aba abriu");
+        Esperar(delegate { return false; }, 2500);   // medidas e lista de programas em fundo
+        j.Height = 2300;
+        Foto(j, saida, "otimizacao");
+        j.Close();
+    }
+
     // ---- v2.3: desenhar na tela ----
     static Color Px(Desenho d, int x, int y) { d.MontarAgora(); return d.Imagem.GetPixel(x, y); }
 
@@ -1454,6 +1539,12 @@ static class Teste
         if (args.Length > 1 && args[1] == "editor")
         {
             TestarEditorClipe(saida);
+            Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
+            Environment.Exit(falhas == 0 ? 0 : 1);
+        }
+        if (args.Length > 1 && args[1] == "otimizacao")
+        {
+            TestarOtimizacao(saida);
             Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
             Environment.Exit(falhas == 0 ? 0 : 1);
         }
