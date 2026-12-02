@@ -1168,6 +1168,20 @@ static class Teste
         Ok(raizDisco.Bytes == 0, "otim: raiz de disco é recusada");
         Ok(Otimizacao.Tamanho(1536L * 1024 * 1024) == "1,50 GB" && Otimizacao.Tamanho(-1) == "medindo...", "otim: tamanho na tela");
         Ok(Otimizacao.Categorias().Count >= 6, "otim: categorias de limpeza");
+        // A Lixeira medida pelo Windows tem de bater com a soma das pastas $Recycle.Bin (so lendo).
+        // Em 01/12/2026 a estrutura errada mostrava 136 GB numa Lixeira de 3,5 GB.
+        Otimizacao.Categoria lix = Otimizacao.Categorias().Find(x => x.Lixeira);
+        Otimizacao.Medir(lix);
+        long direto = 0;
+        foreach (DriveInfo d in DriveInfo.GetDrives())
+        {
+            if (d.DriveType != DriveType.Fixed) continue;
+            string pasta = Path.Combine(d.RootDirectory.FullName, "$Recycle.Bin");
+            try { foreach (string f in Directory.GetFiles(pasta, "*", SearchOption.AllDirectories)) try { direto += new FileInfo(f).Length; } catch { } } catch { }
+        }
+        Console.WriteLine("lixeira: Windows diz " + Otimizacao.Tamanho(lix.Bytes) + " (" + lix.Arquivos + " itens), pastas somam " + Otimizacao.Tamanho(direto));
+        Ok(!lix.MarcadaPadrao, "otim: Lixeira vem desmarcada");
+        Ok(lix.Bytes <= direto + 1024 * 1024 && lix.Bytes >= direto * 0.9 - 1024 * 1024, "otim: tamanho da Lixeira confere com as pastas");
 
         ulong usado, total;
         int pct = Otimizacao.Memoria(out usado, out total);
@@ -1189,8 +1203,10 @@ static class Teste
         Console.WriteLine("plano que o modo jogo usaria: " + (escolhido ?? "nenhum (mantém " + ModoJogo.PlanoUsado + ")"));
         Ok(plano != "77777777-7777-7777-7777-444444444447" || escolhido == null, "otim: com o SnyX OS ativo, o modo jogo mantém o plano");
 
+        // Com o menu ja instalado (o programa de verdade aberto), o teste so le:
+        // reescrever apontaria os itens para o teste.exe
         bool antes = MenuDireito.Instalado();
-        MenuDireito.Aplicar(true);
+        if (!antes) MenuDireito.Aplicar(true);
         string cmdLimpar = null;
         using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\DesktopBackground\Shell\TrajadoTools\shell\01limpar\command"))
             if (k != null) cmdLimpar = Convert.ToString(k.GetValue(""));

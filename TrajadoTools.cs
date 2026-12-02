@@ -10291,7 +10291,11 @@ static class Otimizacao
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    // SHQUERYRBINFO em 32 bits vem SEM folga depois do cbSize (o shellapi.h
+    // usa pshpack1 fora do x64). Sem o Pack, o tamanho era lido 4 bytes
+    // adiantado e a quantidade de itens virava a parte alta: a Lixeira do dono
+    // (3,5 GB, 34 itens) apareceu como 136 GB = 34 x 4 GB (01/12/2026).
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
     struct InfoLixeira { public int Tamanho; public long Bytes; public long Itens; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHQueryRecycleBin(string raiz, ref InfoLixeira info);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHEmptyRecycleBin(IntPtr h, string raiz, uint flags);
