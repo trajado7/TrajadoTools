@@ -1191,6 +1191,8 @@ static class Teste
         Ok(pesados.Count > 5, "otim: lista de programas (" + pesados.Count + ") em " + sw.ElapsedMilliseconds + " ms");
         Ok(Otimizacao.EhProtegido("svchost") && Otimizacao.EhProtegido("explorer") && Otimizacao.Fechar("csrss") == 0, "otim: programas do Windows protegidos");
         Ok(Otimizacao.EhJogo("HD-Player") && Otimizacao.EhJogo("hd-player"), "otim: BlueStacks reconhecido como jogo");
+        Ok(Otimizacao.EhProtegido("SearchApp") && Otimizacao.EhProtegido("NVDisplay.Container") && !pesados.Exists(x => !x.Protegido && x.Nome == "SearchApp"),
+           "otim: SearchApp e NVDisplay.Container (o Windows reabre) ficam fora da lista");
         List<Inicializacao.Entrada> ini = Inicializacao.Listar();
         Console.WriteLine("inicializacao: " + ini.Count + " entrada(s)");
         Ok(!ini.Exists(e => e.Nome.Equals("TrajadoTools", StringComparison.OrdinalIgnoreCase)), "otim: o próprio Trajado Tools não aparece na lista");
@@ -1223,7 +1225,19 @@ static class Teste
         WindowsFormsSynchronizationContext ctx = new WindowsFormsSynchronizationContext();
         System.Threading.SynchronizationContext.SetSynchronizationContext(ctx);
         Nucleo nuc = new Nucleo();
-        Janela j = new Janela(nuc, Janela.PgOtimizacao);
+        // v2.4.2: a otimizacao tem janela propria (Win + X); o Win + V voltou a 3 abas
+        Ok(Config.Padrao[Config.AbrirOtimizacao].Mods == Atalho.Win && Config.Padrao[Config.AbrirOtimizacao].Vk == 0x58, "otim: atalho padrão Win + X");
+        byte[] somLigou = Som.Tons(new[] { 660.0, 990.0 });
+        Ok(somLigou.Length > 44 + 22050 / 10 * 2 * 2, "otim: som do modo jogo gerado (" + somLigou.Length + " bytes)");
+        int procDisc;
+        long mbDisc = Otimizacao.MemoriaDiscord(out procDisc);
+        Console.WriteLine("discord: " + mbDisc + " MB em " + procDisc + " processo(s)");
+        Ok(procDisc == 0 || Otimizacao.EnxugarDiscord() >= 0, "otim: enxugar o Discord roda");
+        Janela jv = new Janela(nuc, Janela.PgHistorico);
+        jv.Location = new Point(-3000, -3000); jv.Show(); jv.Location = new Point(-3000, -3000);
+        Foto(jv, saida, "winv-3-abas");
+        jv.Close();
+        Janela j = new Janela(nuc, Janela.PgOtimizacao, true);
         j.Location = new Point(-3000, -3000);
         j.Show();
         j.Location = new Point(-3000, -3000);

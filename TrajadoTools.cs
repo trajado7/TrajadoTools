@@ -17,6 +17,7 @@
 //    Alt + F9 ........... iniciar ou parar a gravacao da tela
 //    Ctrl + Alt + D ..... desenhar na tela (para tutoriais gravados)
 //    Ctrl + Alt + G ..... ligar ou desligar o modo jogo
+//    Win + X ............ otimizacao (modo jogo, RAM, limpeza, programas)
 //
 //  Compilar: rode o compilar.bat (usa o compilador do proprio Windows).
 //  Escrito em C# 5 para funcionar com o csc.exe do .NET Framework 4.
@@ -163,13 +164,14 @@ static class Config
     public static bool ModoJogoAuto = false;          // liga o modo jogo quando o BlueStacks abre
     public static bool MenuDireito  = true;           // submenu no botao direito da area de trabalho
     public static int  AutoRam      = 0;              // libera a RAM sozinho acima de X% (0 = nao)
+    public static bool DiscordLeve  = true;           // no modo jogo: Discord em prioridade baixa e enxuto a cada minuto
     public static List<string> FecharNoJogo = new List<string>();   // fechados ao ligar o modo jogo
     public static readonly int[] Prazos = { 1, 12, 24, 168, 720, 0 };
     public static readonly string[] NomesPrazos = { "1 hora", "12 horas", "1 dia", "7 dias", "30 dias", "Nunca" };
 
     // Acoes que tem atalho
     public const int AbrirHistorico = 0, AbrirEmotes = 1, PrintJanela = 2, PrintTela = 3, RecortarTela = 4,
-                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9, ModoJogo = 10;
+                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9, ModoJogo = 10, AbrirOtimizacao = 11;
 
     public static readonly string[] NomesAcoes =
     {
@@ -183,7 +185,8 @@ static class Config
         "Ligar ou desligar o replay",
         "Iniciar ou parar a gravação",
         "Desenhar na tela",
-        "Ligar ou desligar o modo jogo"
+        "Ligar ou desligar o modo jogo",
+        "Abrir a otimização"
     };
 
     public static readonly Atalho[] Padrao =
@@ -198,7 +201,8 @@ static class Config
         new Atalho(Atalho.Alt | Atalho.Shift, 0x79),  // Alt + Shift + F10
         new Atalho(Atalho.Alt, 0x78),                 // Alt + F9
         new Atalho(Atalho.Ctrl | Atalho.Alt, 0x44),   // Ctrl + Alt + D
-        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x47)    // Ctrl + Alt + G
+        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x47),   // Ctrl + Alt + G
+        new Atalho(Atalho.Win, 0x58)                  // Win + X (substitui o menu do Win + X do Windows)
     };
 
     public static Atalho[] Atalhos = (Atalho[])Padrao.Clone();
@@ -221,6 +225,7 @@ static class Config
                 else if (chave == "Som") SomAoCapturar = valor == "1";
                 else if (chave == "ModoJogoAuto") ModoJogoAuto = valor == "1";
                 else if (chave == "MenuDireito") MenuDireito = valor == "1";
+                else if (chave == "DiscordLeve") DiscordLeve = valor == "1";
                 else if (chave == "AutoRam") { int r; if (int.TryParse(valor, out r) && r >= 0 && r <= 99) AutoRam = r; }
                 else if (chave == "FecharNoJogo")
                 {
@@ -257,6 +262,7 @@ static class Config
             sb.AppendLine("ModoJogoAuto=" + (ModoJogoAuto ? "1" : "0"));
             sb.AppendLine("MenuDireito=" + (MenuDireito ? "1" : "0"));
             sb.AppendLine("AutoRam=" + AutoRam);
+            sb.AppendLine("DiscordLeve=" + (DiscordLeve ? "1" : "0"));
             sb.AppendLine("FecharNoJogo=" + string.Join("|", FecharNoJogo.ToArray()));
             for (int i = 0; i < Atalhos.Length; i++)
                 sb.AppendLine("Atalho" + i + "=" + Atalhos[i].Mods + "," + Atalhos[i].Vk);
@@ -1648,6 +1654,51 @@ static class Som
             return false;
         }
     }
+
+    // MODO JOGO (v2.4.2, pedido do dono): dois toques subindo ao ligar e
+    // descendo ao desligar, para saber sem olhar (dentro do jogo).
+    static IntPtr wavLigou, wavDesligou;
+
+    public static byte[] Tons(double[] freqs)
+    {
+        int porTom = Amostras * 11 / 100, folga = Amostras * 2 / 100;   // 110 ms cada, 20 ms entre
+        int total = freqs.Length * (porTom + folga);
+        short[] sons = new short[total];
+        for (int k = 0; k < freqs.Length; k++)
+            for (int i = 0; i < porTom; i++)
+            {
+                double t = (double)i / Amostras;
+                double env = Math.Min(1, i / (Amostras * 0.006)) * Math.Exp(-t * 14);   // ataque curto, cai suave
+                double v = env * (0.8 * Math.Sin(2 * Math.PI * freqs[k] * t) + 0.2 * Math.Sin(4 * Math.PI * freqs[k] * t));
+                sons[k * (porTom + folga) + i] = (short)(Math.Max(-1, Math.Min(1, v)) * 20000);
+            }
+        using (MemoryStream ms = new MemoryStream(44 + total * 2))
+        using (BinaryWriter w = new BinaryWriter(ms))
+        {
+            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + total * 2);
+            w.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); w.Write(16);
+            w.Write((short)1); w.Write((short)1); w.Write(Amostras); w.Write(Amostras * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(total * 2);
+            foreach (short a in sons) w.Write(a);
+            w.Flush();
+            return ms.ToArray();
+        }
+    }
+
+    public static void TocarModoJogo(bool ligou)
+    {
+        try
+        {
+            if (wavLigou == IntPtr.Zero)
+            {
+                byte[] a = Tons(new[] { 660.0, 990.0 }), b = Tons(new[] { 880.0, 587.0 });
+                wavLigou = Marshal.AllocHGlobal(a.Length); Marshal.Copy(a, 0, wavLigou, a.Length);
+                wavDesligou = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, wavDesligou, b.Length);
+            }
+            Nativo.PlaySound(ligou ? wavLigou : wavDesligou, IntPtr.Zero, Assincrono | SemPadrao | DaMemoria);
+        }
+        catch (Exception ex) { App.Log("Erro ao tocar o som do modo jogo: " + ex.Message); }
+    }
 }
 
 
@@ -2419,14 +2470,22 @@ class Janela : Form
         }
     }
 
-    public Janela(Nucleo n, int paginaInicial)
+    // soOtimizacao (v2.4.2, pedido do dono): a otimizacao saiu do Win + V e
+    // virou janela propria no Win + X — mesma Janela, so com essa pagina
+    readonly bool soOtimizacao;
+    int[] destinosAbas;
+
+    public Janela(Nucleo n, int paginaInicial, bool soOtimizacao = false)
     {
         nucleo = n;
         nucleo.TeclaGravada += TeclaGravada;
+        this.soOtimizacao = soOtimizacao;
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition   = FormStartPosition.Manual;
-        Size            = new Size(920, 580);
+        Size            = soOtimizacao
+            ? new Size(920, Math.Min(860, Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea.Height - 60))
+            : new Size(920, 580);
         BackColor       = Tema.Borda;
         Padding         = new Padding(1);
         TopMost         = true;
@@ -2444,8 +2503,9 @@ class Janela : Form
         Panel cabecalho = NovoPainel(DockStyle.Top, Tema.Fundo);
         cabecalho.Height = 54;
 
-        string[] nomes = { "Hist\u00f3rico", "Salvos", "Emotes", "Otimiza\u00e7\u00e3o" };
-        int[] destinos = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
+        string[] nomes = soOtimizacao ? new[] { "Otimiza\u00e7\u00e3o" } : new[] { "Hist\u00f3rico", "Salvos", "Emotes" };
+        int[] destinos = soOtimizacao ? new[] { PgOtimizacao } : new[] { PgHistorico, PgSalvos, PgEmotes };
+        destinosAbas = destinos;
         abas = new BotaoAba[nomes.Length];
         int x = 8;
         for (int i = 0; i < nomes.Length; i++)
@@ -2490,6 +2550,7 @@ class Janela : Form
 
         cabecalho.Controls.AddRange(abas);
         cabecalho.Controls.AddRange(new Control[] { botaoAcao, botaoConfig, botaoFechar });
+        if (soOtimizacao) botaoConfig.Visible = false;   // a engrenagem e do Win + V
 
         // ---- Busca ----
         barraBusca = NovoPainel(DockStyle.Top, Tema.Fundo);
@@ -2653,7 +2714,6 @@ class Janela : Form
 
         pagina = p;
         for (int i = 0; i < paginas.Length; i++) if (paginas[i] != null) paginas[i].Visible = i == p;
-        int[] destinosAbas = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
         for (int i = 0; i < abas.Length; i++) abas[i].Ativa = destinosAbas[i] == p;
         botaoConfig.ForeColor = p == PgConfig ? Tema.Destaque : Tema.Suave;
         barraBusca.Visible = p != PgConfig && p != PgOtimizacao;
@@ -2675,7 +2735,7 @@ class Janela : Form
                 rodape.Text = "Clique ou Enter  copiar" + Tema.Ponto + "Setas  navegar" + Tema.Ponto + "Digite para buscar";
                 break;
             case PgOtimizacao:
-                rodape.Text = "Modo jogo: " + Config.Atalhos[Config.ModoJogo] + Tema.Ponto + "Tamb\u00e9m no bot\u00e3o direito da \u00e1rea de trabalho" + Tema.Ponto + "\ud83d\udee1 pede administrador";
+                rodape.Text = "Esta janela: " + Config.Atalhos[Config.AbrirOtimizacao] + Tema.Ponto + "Modo jogo: " + Config.Atalhos[Config.ModoJogo] + Tema.Ponto + "Tamb\u00e9m no bot\u00e3o direito da \u00e1rea de trabalho" + Tema.Ponto + "\ud83d\udee1 pede administrador";
                 break;
             default:
                 rodape.Text = "As mudan\u00e7as s\u00e3o salvas na hora";
@@ -3523,7 +3583,7 @@ class Janela : Form
     // ABA OTIMIZACAO (v2.4)
     // =================================================================
     Timer relogioOtim;
-    Label otimJogoStatus, otimJogoBotao, otimJogoPlano, otimRamTexto, otimLimpezaMsg, otimFerrMsg;
+    Label otimJogoStatus, otimJogoBotao, otimJogoPlano, otimRamTexto, otimLimpezaMsg, otimFerrMsg, otimDiscordTexto;
     Panel otimRamBarra, otimLimpezaLista, otimProgLista, otimInicioLista;
     Label[] otimAutoRam;
     List<Otimizacao.Categoria> otimCategorias;
@@ -3624,6 +3684,21 @@ class Janela : Form
         }
         y += 48;
 
+        // ---- Discord (v2.4.2) ----
+        Titulo(pg, "Discord", ref y);
+        otimDiscordTexto = Posicionar(NovoRotulo("", Tema.Normal, Tema.Texto, Tema.Painel), 24, y, 420, 34);
+        pg.Controls.Add(otimDiscordTexto);
+        Acao(pg, "Enxugar o Discord agora", 24 + L - 260, y, 260, false, delegate { RodarAcao("discord"); });
+        y += 42;
+        Interruptor discLeve = LinhaOpcao(pg, ref y, "No modo jogo: Discord em prioridade baixa e enxugado a cada minuto");
+        discLeve.Location = new Point(24 + L - 46, discLeve.Top);
+        discLeve.Marcado = Config.DiscordLeve;
+        discLeve.Mudou += delegate { Config.DiscordLeve = discLeve.Marcado; Config.Salvar(); };
+        Pequeno(pg, "A voz e as mensagens continuam funcionando. Para ele pesar menos de vez, no próprio Discord (Configurações): " +
+                    "Avançado → desligar \"Aceleração de hardware\"; Sobreposição de jogo → desligar; Acessibilidade → \"Reduzir movimento\" " +
+                    "e não reproduzir GIFs e emojis animados automaticamente.", 24, y - 4, L, 48);
+        y += 56;
+
         // ---- Limpeza ----
         Titulo(pg, "Limpeza", ref y);
         otimLimpezaLista = new Panel();
@@ -3716,6 +3791,10 @@ class Janela : Form
         CultureInfo br = CultureInfo.GetCultureInfo("pt-BR");
         otimRamTexto.Text = (usado / 1073741824.0).ToString("0.0", br) + " de " + (total / 1073741824.0).ToString("0.0", br) + " GB em uso (" + otimRamPct + "%)";
         otimRamBarra.Invalidate();
+        int procDisc;
+        long mbDisc = Otimizacao.MemoriaDiscord(out procDisc);
+        otimDiscordTexto.Text = procDisc == 0 ? "O Discord não está aberto" : mbDisc + " MB em uso (" + procDisc + " processos)" + (ModoJogo.Ligado && Config.DiscordLeve ? " — leve (modo jogo)" : "");
+        otimDiscordTexto.ForeColor = procDisc == 0 ? Tema.Suave : mbDisc >= 600 ? Color.FromArgb(240, 180, 60) : Tema.Texto;
         int[] limites = { 0, 75, 80, 85, 90 };
         for (int i = 0; i < otimAutoRam.Length; i++)
         {
@@ -3755,6 +3834,13 @@ class Janela : Form
                             break;
                         }
                     case "explorer": Otimizacao.ReiniciarExplorer(); msg = "Explorer reiniciado."; break;
+                    case "discord":
+                        {
+                            int n;
+                            if (Otimizacao.MemoriaDiscord(out n) == 0 && n == 0) { msg = "O Discord não está aberto."; break; }
+                            msg = "Discord enxugado: " + Otimizacao.EnxugarDiscord() + " MB devolvidos ao Windows (o que ele precisar volta sozinho).";
+                            break;
+                        }
                     case "lixeira":
                         msg = "Lixeira esvaziada: " + Otimizacao.Tamanho(Otimizacao.Limpar(Otimizacao.Categorias().Find(x => x.Lixeira))) + ".";
                         break;
@@ -4126,7 +4212,7 @@ class Janela : Form
 
         if (k == Keys.Escape) { Fechar(); return true; }
         // Ctrl + Tab passa pelas abas do topo (Historico, Salvos, Emotes, Otimizacao)
-        int[] ordemAbas = { PgHistorico, PgSalvos, PgEmotes, PgOtimizacao };
+        int[] ordemAbas = destinosAbas;
         int naOrdem = Math.Max(0, Array.IndexOf(ordemAbas, pagina));
         if (k == (Keys.Control | Keys.Tab))              { MostrarPagina(ordemAbas[(naOrdem + 1) % ordemAbas.Length]); return true; }
         if (k == (Keys.Control | Keys.Shift | Keys.Tab)) { MostrarPagina(ordemAbas[(naOrdem + ordemAbas.Length - 1) % ordemAbas.Length]); return true; }
@@ -5736,7 +5822,7 @@ class App : ApplicationContext
         // Otimizacao (v2.4): modo jogo (vigia do BlueStacks), menu do botao
         // direito, pedidos que chegam dele e limpeza automatica da RAM
         ModoJogo.Iniciar();
-        ModoJogo.Mudou += delegate { AtualizarMenuJogo(); };
+        ModoJogo.Mudou += ModoJogoMudou;
         MenuDireito.Aplicar(Config.MenuDireito);
         CanalAcoes.Ouvir(delegate(string acao) { contexto.Post(delegate { ExecutarAcao(acao); }, null); });
         autoRam = new Timer();
@@ -5748,7 +5834,26 @@ class App : ApplicationContext
         Aparar();
     }
 
-    // ---- Otimizacao ----
+    // ---- Otimizacao (janela propria no Win + X desde a v2.4.2) ----
+    Janela janelaOtim;
+
+    void AlternarOtimizacao()
+    {
+        if (janelaOtim != null) { janelaOtim.Fechar(); return; }
+        AbrirOtimizacao();
+    }
+
+    void AbrirOtimizacao()
+    {
+        if (janelaOtim != null) { janelaOtim.Activate(); return; }
+        if (janela != null) janela.Fechar();
+        janelaOtim = new Janela(nucleo, Janela.PgOtimizacao, true);
+        janelaOtim.FormClosed += delegate { janelaOtim = null; Aparar(); };
+        janelaOtim.Show();
+        janelaOtim.Activate();
+        Nativo.SetForegroundWindow(janelaOtim.Handle);
+    }
+
     public static string AcaoInicial;   // --acao com o programa ainda fechado
     Timer autoRam;
     DateTime ultimaRamAuto = DateTime.MinValue;
@@ -5770,14 +5875,25 @@ class App : ApplicationContext
         if (itemModoJogo != null) itemModoJogo.Checked = ModoJogo.Ligado;
     }
 
+    // O aviso e o som saem no ModoJogoMudou: valem para o atalho, a aba, o
+    // botao direito e o automatico do BlueStacks
     public static void AlternarModoJogo()
     {
+        if (ModoJogo.Ligado) ModoJogo.Desligar();
+        else ModoJogo.Ligar(false);
+    }
+
+    // Mensagem na tela + som a cada vez que o modo jogo liga ou desliga
+    // (pedido do dono, 01/12/2026). O aviso fica por cima do jogo em tela cheia
+    // e nao sai nos clipes.
+    void ModoJogoMudou()
+    {
+        AtualizarMenuJogo();
+        Som.TocarModoJogo(ModoJogo.Ligado);
         if (ModoJogo.Ligado)
-        {
-            ModoJogo.Desligar();
-            Aviso.Mostrar("Modo jogo desligado", "Energia e prioridade voltaram ao normal", Tema.Suave);
-        }
-        else Aviso.Mostrar("Modo jogo ligado", ModoJogo.Ligar(false), Tema.Sucesso);
+            Aviso.Mostrar(ModoJogo.LigadoSozinho ? "Modo jogo ligado (BlueStacks aberto)" : "Modo jogo ligado", ModoJogo.UltimoResumo, Tema.Sucesso);
+        else
+            Aviso.Mostrar("Modo jogo desligado", "Energia, prioridade e relógio do Windows voltaram ao normal", Tema.Suave);
     }
 
     // Pedido do menu do botao direito (ou do proprio programa)
@@ -5785,7 +5901,7 @@ class App : ApplicationContext
     {
         switch (acao)
         {
-            case "abrir": Abrir(Janela.PgOtimizacao); return;
+            case "abrir": AbrirOtimizacao(); return;
             case "janela": Abrir(Janela.PgHistorico); return;   // atalho da area de trabalho
             case "jogo": AlternarModoJogo(); return;
         }
@@ -5852,7 +5968,7 @@ class App : ApplicationContext
         config.Click += delegate { Abrir(Janela.PgConfig); };
 
         ToolStripMenuItem otimizar = new ToolStripMenuItem("Otimização");
-        otimizar.Click += delegate { Abrir(Janela.PgOtimizacao); };
+        otimizar.Click += delegate { AbrirOtimizacao(); };
         itemModoJogo = new ToolStripMenuItem("Modo jogo");
         itemModoJogo.Click += delegate { AlternarModoJogo(); };
         ToolStripMenuItem recortar = new ToolStripMenuItem("Recortar parte da tela");
@@ -5927,6 +6043,7 @@ class App : ApplicationContext
             case Config.Gravar:         Gravacao.Alternar(); break;
             case Config.DesenharNaTela: Desenho.Alternar(); break;
             case Config.ModoJogo:       AlternarModoJogo(); break;
+            case Config.AbrirOtimizacao: AlternarOtimizacao(); break;
         }
     }
 
@@ -6352,7 +6469,9 @@ class App : ApplicationContext
         if (Galeria.Atual != null) Galeria.Atual.Close();
         Replay.Parar();
         Gravacao.ParaSair();
+        ModoJogo.Mudou -= ModoJogoMudou;   // saindo: sem aviso nem som
         ModoJogo.Desligar();   // devolve o plano de energia de antes
+        if (janelaOtim != null) janelaOtim.Close();
         if (autoRam != null) autoRam.Dispose();
         repetir.Dispose();
         limpeza.Dispose();
@@ -10544,7 +10663,13 @@ static class Otimizacao
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "svchost", "dwm",
         "explorer", "fontdrvhost", "sihost", "ctfmon", "audiodg", "Memory Compression", "spoolsv", "SearchHost",
         "StartMenuExperienceHost", "ShellExperienceHost", "TextInputHost", "RuntimeBroker", "conhost", "dllhost",
-        "taskhostw", "WmiPrvSE", "MsMpEng", "NisSrv", "SecurityHealthService", "TrajadoTools", "ffmpeg"
+        "taskhostw", "WmiPrvSE", "MsMpEng", "NisSrv", "SecurityHealthService", "TrajadoTools", "ffmpeg",
+        // Reabrem sozinhos (01/12/2026: o dono fechava e marcava ★, e voltavam
+        // em segundos). SearchApp = pesquisa do Iniciar, o Windows reabre;
+        // NVDisplay.Container/nvcontainer = servicos do driver da NVIDIA (o
+        // painel da NVIDIA depende deles). Parados, ficam em 0% de CPU.
+        "SearchApp", "SearchIndexer", "SearchProtocolHost", "SearchFilterHost", "NVDisplay.Container", "nvcontainer",
+        "WUDFHost", "SgrmBroker", "smartscreen", "SecurityHealthSystray", "LockApp"
     };
 
     public static bool EhProtegido(string nome)
@@ -10583,7 +10708,10 @@ static class Otimizacao
                 }
                 g.Quantos++;
                 g.Cpu += Math.Max(0, uso);
-                g.RamMb += p.PrivateMemorySize64 / (1024 * 1024);
+                // memoria EM USO na RAM (como o Gerenciador de Tarefas), nao a
+                // reservada: com a reservada, o Discord enxugado (45 MB de fato)
+                // continuava aparecendo com 987 MB e parecia que nao funcionou
+                g.RamMb += p.WorkingSet64 / (1024 * 1024);
                 if (string.IsNullOrEmpty(g.Titulo)) { try { g.Titulo = p.MainWindowTitle; } catch { } }
             }
             catch { }
@@ -10592,6 +10720,62 @@ static class Otimizacao
         List<Programa> l = new List<Programa>(grupos.Values);
         l.Sort((a, b) => (b.Cpu * 40 + b.RamMb).CompareTo(a.Cpu * 40 + a.RamMb));
         return l;
+    }
+
+    // ---- Discord (v2.4.2, pedido do dono) ----
+    // E Electron: varios processos que seguram memoria parada. Esvaziar a
+    // memoria em uso devolve ao Windows o que ele nao esta usando; o que ele
+    // precisar volta sozinho. Prioridade baixa no modo jogo: a voz continua,
+    // so nao disputa o processador com o BlueStacks.
+    public static readonly string[] Discords = { "Discord", "DiscordPTB", "DiscordCanary" };
+
+    // MB em uso (memoria fisica) e quantos processos
+    public static long MemoriaDiscord(out int processos)
+    {
+        long b = 0; processos = 0;
+        foreach (string n in Discords)
+            foreach (Process p in Process.GetProcessesByName(n))
+            {
+                try { b += p.WorkingSet64; processos++; } catch { }
+                p.Dispose();
+            }
+        return b / (1024 * 1024);
+    }
+
+    // Devolve quantos MB saíram
+    public static long EnxugarDiscord()
+    {
+        int n;
+        long antes = MemoriaDiscord(out n);
+        foreach (string nome in Discords)
+            foreach (Process p in Process.GetProcessesByName(nome))
+            {
+                try
+                {
+                    IntPtr h = OpenProcess(0x0400 | 0x0100, false, p.Id);
+                    if (h != IntPtr.Zero) { EmptyWorkingSet(h); CloseHandle(h); }
+                }
+                catch { }
+                p.Dispose();
+            }
+        Thread.Sleep(200);
+        long depois = MemoriaDiscord(out n);
+        return Math.Max(0, antes - depois);
+    }
+
+    public static void PrioridadeDiscord(bool baixa)
+    {
+        foreach (string nome in Discords)
+            foreach (Process p in Process.GetProcessesByName(nome))
+            {
+                try
+                {
+                    ProcessPriorityClass quer = baixa ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
+                    if (p.PriorityClass != quer) p.PriorityClass = quer;
+                }
+                catch { }
+                p.Dispose();
+            }
     }
 
     // Fecha todos os processos com esse nome. Devolve quantos fechou.
@@ -10723,6 +10907,7 @@ static class ModoJogo
     public static void Iniciar()
     {
         if (vigia != null) return;
+        if (Config.FecharNoJogo.RemoveAll(n => Otimizacao.EhProtegido(n)) > 0) Config.Salvar();   // ★ em quem o Windows reabre
         vigia = new Timer();
         vigia.Interval = 5000;
         vigia.Tick += delegate { Vigiar(); };
@@ -10737,7 +10922,18 @@ static class ModoJogo
         if (!Ligado && Config.ModoJogoAuto && jogoAberto) { Ligar(true); return; }
         if (Ligado && LigadoSozinho && !jogoAberto) { Desligar(); return; }
         if (Ligado) Prioridade(true);
+        // Discord leve: prioridade baixa reaplicada e enxuto a cada minuto
+        if (Ligado && Config.DiscordLeve)
+        {
+            Otimizacao.PrioridadeDiscord(true);
+            if ((DateTime.Now - ultimoEnxugo).TotalSeconds >= 60)
+            {
+                ultimoEnxugo = DateTime.Now;
+                ThreadPool.QueueUserWorkItem(delegate { Otimizacao.EnxugarDiscord(); });
+            }
+        }
     }
+    static DateTime ultimoEnxugo = DateTime.MinValue;
 
     public static bool JogoAberto()
     {
@@ -10777,13 +10973,27 @@ static class ModoJogo
         try { if (NtSetTimerResolution(5000, true, out atual) == 0) feito.Add("relógio 0,5 ms"); } catch { }
         if (Prioridade(true) > 0) feito.Add("jogo em prioridade alta");
         int fechados = 0;
+        // ★ antigas em programas que o Windows reabre: saem da lista (fechar
+        // de novo a cada partida so fazia o Windows reabrir)
+        if (Config.FecharNoJogo.RemoveAll(n => Otimizacao.EhProtegido(n)) > 0) Config.Salvar();
         foreach (string n in Config.FecharNoJogo) fechados += Otimizacao.Fechar(n);
         if (fechados > 0) feito.Add(fechados + " programa(s) fechado(s)");
         ThreadPool.QueueUserWorkItem(delegate { Otimizacao.LiberarRam(); });
         feito.Add("RAM liberada");
+        int procDiscord;
+        if (Config.DiscordLeve && Otimizacao.MemoriaDiscord(out procDiscord) > 0)
+        {
+            Otimizacao.PrioridadeDiscord(true);
+            ultimoEnxugo = DateTime.Now;
+            ThreadPool.QueueUserWorkItem(delegate { Otimizacao.EnxugarDiscord(); });
+            feito.Add("Discord leve");
+        }
+        UltimoResumo = string.Join(Tema.Ponto, feito.ToArray());
         if (Mudou != null) Mudou();
-        return string.Join(Tema.Ponto, feito.ToArray());
+        return UltimoResumo;
     }
+
+    public static string UltimoResumo = "";   // o que o ultimo Ligar fez (vai no aviso)
 
     public static void Desligar()
     {
@@ -10802,6 +11012,7 @@ static class ModoJogo
         int atual;
         try { NtSetTimerResolution(5000, false, out atual); } catch { }
         Prioridade(false);
+        Otimizacao.PrioridadeDiscord(false);
         if (Mudou != null) Mudou();
     }
 
