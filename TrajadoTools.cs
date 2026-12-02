@@ -15,6 +15,7 @@
 //    Alt + F10 .......... salvar os ultimos segundos da tela (replay)
 //    Alt + Shift + F10 .. ligar ou desligar o replay
 //    Alt + F9 ........... iniciar ou parar a gravacao da tela
+//    Ctrl + Alt + D ..... desenhar na tela (para tutoriais gravados)
 //
 //  Compilar: rode o compilar.bat (usa o compilador do proprio Windows).
 //  Escrito em C# 5 para funcionar com o csc.exe do .NET Framework 4.
@@ -162,7 +163,7 @@ static class Config
 
     // Acoes que tem atalho
     public const int AbrirHistorico = 0, AbrirEmotes = 1, PrintJanela = 2, PrintTela = 3, RecortarTela = 4,
-                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8;
+                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9;
 
     public static readonly string[] NomesAcoes =
     {
@@ -174,7 +175,8 @@ static class Config
         "Galeria de prints e clipes",
         "Salvar clipe (replay)",
         "Ligar ou desligar o replay",
-        "Iniciar ou parar a gravação"
+        "Iniciar ou parar a gravação",
+        "Desenhar na tela"
     };
 
     public static readonly Atalho[] Padrao =
@@ -187,7 +189,8 @@ static class Config
         new Atalho(Atalho.Alt, 0x5A),                 // Alt + Z
         new Atalho(Atalho.Alt, 0x79),                 // Alt + F10
         new Atalho(Atalho.Alt | Atalho.Shift, 0x79),  // Alt + Shift + F10
-        new Atalho(Atalho.Alt, 0x78)                  // Alt + F9
+        new Atalho(Atalho.Alt, 0x78),                 // Alt + F9
+        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x44)    // Ctrl + Alt + D
     };
 
     public static Atalho[] Atalhos = (Atalho[])Padrao.Clone();
@@ -5247,6 +5250,8 @@ class App : ApplicationContext
 
         ToolStripMenuItem recortar = new ToolStripMenuItem("Recortar parte da tela");
         recortar.Click += delegate { RecortarTela(); };
+        ToolStripMenuItem desenhar = new ToolStripMenuItem("Desenhar na tela");
+        desenhar.Click += delegate { Desenho.Alternar(); };
 
         ToolStripMenuItem pausar = new ToolStripMenuItem("Pausar captura");
         pausar.CheckOnClick = true;
@@ -5292,7 +5297,7 @@ class App : ApplicationContext
         sair.Click += delegate { ExitThread(); };
 
         menu.Items.AddRange(new ToolStripItem[] {
-            abrir, salvos, emotes, recortar, config, new ToolStripSeparator(),
+            abrir, salvos, emotes, recortar, desenhar, config, new ToolStripSeparator(),
             galeria, salvarClipe, gravar, replay, new ToolStripSeparator(),
             pausar, pasta, new ToolStripSeparator(), limpar, sair });
         return menu;
@@ -5312,6 +5317,7 @@ class App : ApplicationContext
             case Config.SalvarClipe:    Replay.SalvarClipe(); break;
             case Config.AlternarReplay: Replay.DefinirLigado(!ConfigClipe.Ligado); break;
             case Config.Gravar:         Gravacao.Alternar(); break;
+            case Config.DesenharNaTela: Desenho.Alternar(); break;
         }
     }
 
@@ -9020,6 +9026,564 @@ static class Lixeira
     }
 }
 
+// ---------------------------------------------------------------------
+// DESENHAR NA TELA (v2.3, 01/12/2026): para tutoriais gravados
+// ---------------------------------------------------------------------
+// Uma janela transparente por cima do monitor onde esta o mouse. O desenho
+// SAI nas gravacoes e clipes (a janela nao e escondida da captura); a barra
+// de ferramentas NAO sai (WDA_EXCLUDEFROMCAPTURE, como o indicador REC).
+//
+// Dois modos, trocados pelo atalho (Ctrl + Alt + D):
+//   desenhar = o mouse risca; teclas trocam ferramenta e cor
+//   usar o PC = o desenho fica na tela e o clique atravessa para o programa
+// Esc (desenhando) ou o X da barra fecham e apagam tudo.
+//
+// A imagem e uma DIB de 32 bits com alpha, entregue ao Windows por
+// UpdateLayeredWindow: traco suave nas bordas e marca-texto translucido. Pixel
+// com alpha 0 deixa o clique passar, entao desenhando o fundo vai com alpha 1
+// (invisivel a olho) para a janela receber o mouse.
+class Desenho : Form
+{
+    public static Desenho Atual;
+
+    public enum Ferramenta { Caneta, MarcaTexto, Seta, Retangulo, Circulo }
+    public static readonly Color[] Cores =
+    {
+        Color.FromArgb(239, 51, 51),    // vermelho
+        Color.FromArgb(255, 210, 0),    // amarelo
+        Color.FromArgb(38, 199, 92),    // verde
+        Color.FromArgb(40, 140, 255),   // azul
+        Color.White,
+        Color.FromArgb(20, 20, 24)      // preto
+    };
+    public static readonly string[] NomesCores = { "Vermelho", "Amarelo", "Verde", "Azul", "Branco", "Preto" };
+
+    public class Traco
+    {
+        public Ferramenta F;
+        public Color Cor;
+        public float Largura;
+        public bool Reto;   // Shift na caneta: linha reta
+        public List<PointF> Pontos = new List<PointF>();
+    }
+
+    readonly List<Traco> tracos = new List<Traco>();
+    Traco atual;
+    readonly int largura, altura;
+    Bitmap feito;                      // tracos prontos (com o fundo do modo)
+    Bitmap tela;                       // o que vai para o Windows (feito + traco em andamento), em cima da DIB
+    IntPtr dib, dibAntiga, dcMem, bits;
+    readonly Timer relogio;
+    bool sujo;
+    BarraDesenho barra;
+
+    public bool Desenhando { get; private set; }
+    public Ferramenta FerramentaAtual = Ferramenta.Caneta;
+    public int IndiceCor;
+    public float Espessura = 5;
+    public int QuantosTracos { get { return tracos.Count; } }
+    public Bitmap Imagem { get { return tela; } }   // para os testes
+
+    // area: onde abrir (o teste usa); sem ela, o monitor onde esta o mouse
+    public Desenho(Rectangle area)
+    {
+        Text = "Desenho na tela";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        KeyPreview = true;
+        Cursor = Cursors.Cross;
+        Bounds = area;
+        largura = Math.Max(1, area.Width);
+        altura = Math.Max(1, area.Height);
+        Desenhando = true;
+
+        CriarDib();
+        feito = new Bitmap(largura, altura, PixelFormat.Format32bppPArgb);
+        Refazer();
+
+        relogio = new Timer();
+        relogio.Interval = 15;
+        relogio.Tick += delegate { if (sujo) { sujo = false; Montar(); } };
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x80000 | 0x80 | 0x8;   // WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+            return p;
+        }
+    }
+
+    // ---- Abrir, alternar e fechar (pelo atalho ou pelo menu) ----
+    public static void Alternar()
+    {
+        if (Atual == null) { Abrir(); return; }
+        Atual.DefinirModo(!Atual.Desenhando);
+    }
+
+    public static void Abrir(Rectangle? area = null)
+    {
+        if (Atual != null) return;
+        IntPtr dpiAntigo = IntPtr.Zero;
+        try { dpiAntigo = Nativo.SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { }
+        try
+        {
+            // em pixels reais: com zoom de tela (125%...) o desenho nao fica deslocado
+            Rectangle a = area ?? Screen.FromPoint(Cursor.Position).Bounds;
+            Desenho d = new Desenho(a);
+            Atual = d;
+            d.Show();
+            d.barra = new BarraDesenho(d);
+            d.barra.Show(d);
+            d.barra.Posicionar();
+        }
+        catch (Exception ex)
+        {
+            App.Log("Erro ao abrir o desenho na tela: " + ex);
+            if (Atual != null) { try { Atual.Close(); } catch { } Atual = null; }
+            return;
+        }
+        finally
+        {
+            if (dpiAntigo != IntPtr.Zero) try { Nativo.SetThreadDpiAwarenessContext(dpiAntigo); } catch { }
+        }
+        Atual.relogio.Start();
+        Atual.Montar();
+        Atual.Focar();
+    }
+
+#if TESTE
+    public static bool SemFoco;   // o teste abre fora da tela sem tirar o foco de ninguem
+    protected override bool ShowWithoutActivation { get { return SemFoco; } }
+    public BarraDesenho Barra { get { return barra; } }
+    public bool ClicaAtravessa { get { return (GetWindowLong(Handle, -20) & 0x20) != 0; } }
+    public void MontarAgora() { Montar(); }
+#endif
+
+    void Focar()
+    {
+#if TESTE
+        if (SemFoco) return;
+#endif
+        if (!Desenhando) return;
+        Activate();
+        Nativo.SetForegroundWindow(Handle);
+    }
+
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+
+    // Usar o PC: o clique atravessa (WS_EX_TRANSPARENT) e o fundo some de vez
+    public void DefinirModo(bool desenhar)
+    {
+        if (desenhar == Desenhando) { Focar(); return; }
+        Desenhando = desenhar;
+        if (atual != null) Concluir();
+        int ex = GetWindowLong(Handle, -20);
+        SetWindowLong(Handle, -20, desenhar ? ex & ~0x20 : ex | 0x20);
+        Refazer();
+        Montar();
+        if (barra != null) barra.Atualizar();
+        Focar();
+    }
+
+    // ---- Ferramentas ----
+    public void Escolher(Ferramenta f) { FerramentaAtual = f; if (barra != null) barra.Atualizar(); }
+    public void EscolherCor(int i) { IndiceCor = Math.Max(0, Math.Min(Cores.Length - 1, i)); if (barra != null) barra.Atualizar(); }
+    public void MudarEspessura(float delta) { Espessura = Math.Max(2, Math.Min(40, Espessura + delta)); if (barra != null) barra.Atualizar(); }
+
+    public bool Desfazer()
+    {
+        if (atual != null) { atual = null; sujo = true; return true; }
+        if (tracos.Count == 0) return false;
+        tracos.RemoveAt(tracos.Count - 1);
+        Refazer();
+        sujo = true;
+        return true;
+    }
+
+    public void Limpar()
+    {
+        tracos.Clear();
+        atual = null;
+        Refazer();
+        sujo = true;
+    }
+
+    // ---- Mouse ----
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (!Desenhando) return;
+        if (e.Button == MouseButtons.Right) { Desfazer(); return; }
+        if (e.Button != MouseButtons.Left) return;
+        Comecar(e.Location, (ModifierKeys & Keys.Shift) != 0);
+        Capture = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (atual != null) Continuar(e.Location, (ModifierKeys & Keys.Shift) != 0);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && atual != null) { Continuar(e.Location, (ModifierKeys & Keys.Shift) != 0); Concluir(); }
+        Capture = false;
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (Desenhando) MudarEspessura(e.Delta > 0 ? 1 : -1);
+    }
+
+    // Publicos para o teste riscar sem mouse
+    public void Comecar(Point p, bool shift)
+    {
+        atual = new Traco { F = FerramentaAtual, Cor = Cores[IndiceCor], Largura = FerramentaAtual == Ferramenta.MarcaTexto ? Espessura * 4 : Espessura, Reto = shift };
+        atual.Pontos.Add(p);
+        sujo = true;
+    }
+
+    public void Continuar(Point p, bool shift)
+    {
+        if (atual == null) return;
+        bool livre = (atual.F == Ferramenta.Caneta || atual.F == Ferramenta.MarcaTexto) && !shift;
+        atual.Reto = shift;
+        if (livre)
+        {
+            PointF u = atual.Pontos[atual.Pontos.Count - 1];
+            if (Math.Abs(u.X - p.X) + Math.Abs(u.Y - p.Y) < 2) return;
+            atual.Pontos.Add(p);
+        }
+        else
+        {
+            // reta, seta e formas: so o comeco e o ponto de agora
+            if (atual.Pontos.Count < 2) atual.Pontos.Add(p);
+            else atual.Pontos[atual.Pontos.Count - 1] = p;
+            if (atual.Pontos.Count > 2) atual.Pontos.RemoveRange(1, atual.Pontos.Count - 2);
+        }
+        sujo = true;
+    }
+
+    public void Concluir()
+    {
+        if (atual == null) return;
+        tracos.Add(atual);
+        using (Graphics g = Graphics.FromImage(feito))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Riscar(g, atual);
+        }
+        atual = null;
+        sujo = true;
+    }
+
+    // ---- Teclado (desenhando) ----
+    protected override bool ProcessCmdKey(ref Message msg, Keys k)
+    {
+        switch (k)
+        {
+            case Keys.Escape: Close(); return true;
+            case Keys.Control | Keys.Z: Desfazer(); return true;
+            case Keys.Delete: case Keys.Back: Limpar(); return true;
+            case Keys.Space: case Keys.Tab: DefinirModo(false); return true;
+            case Keys.P: Escolher(Ferramenta.Caneta); return true;
+            case Keys.M: Escolher(Ferramenta.MarcaTexto); return true;
+            case Keys.A: Escolher(Ferramenta.Seta); return true;
+            case Keys.R: Escolher(Ferramenta.Retangulo); return true;
+            case Keys.C: Escolher(Ferramenta.Circulo); return true;
+            case Keys.Oemplus: case Keys.Add: MudarEspessura(1); return true;
+            case Keys.OemMinus: case Keys.Subtract: MudarEspessura(-1); return true;
+        }
+        if (k >= Keys.D1 && k <= Keys.D6) { EscolherCor(k - Keys.D1); return true; }
+        if (k >= Keys.NumPad1 && k <= Keys.NumPad6) { EscolherCor(k - Keys.NumPad1); return true; }
+        return base.ProcessCmdKey(ref msg, k);
+    }
+
+    // ---- Desenho ----
+    public static void Riscar(Graphics g, Traco t)
+    {
+        if (t.Pontos.Count == 0) return;
+        Color cor = t.F == Ferramenta.MarcaTexto ? Color.FromArgb(110, t.Cor) : t.Cor;
+        using (Pen p = new Pen(cor, t.Largura))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+            PointF a = t.Pontos[0], b = t.Pontos[t.Pontos.Count - 1];
+            switch (t.F)
+            {
+                case Ferramenta.Caneta:
+                case Ferramenta.MarcaTexto:
+                    if (t.Pontos.Count == 1 || (t.Reto && a == b))
+                        using (SolidBrush s = new SolidBrush(cor)) g.FillEllipse(s, a.X - t.Largura / 2, a.Y - t.Largura / 2, t.Largura, t.Largura);
+                    else if (t.Reto) g.DrawLine(p, a, b);
+                    else g.DrawLines(p, t.Pontos.ToArray());   // um caminho so: o marca-texto nao escurece onde cruza
+                    break;
+                case Ferramenta.Seta:
+                    if (a == b) break;
+                    using (AdjustableArrowCap ponta = new AdjustableArrowCap(3.2f, 3.2f, true))
+                    {
+                        p.CustomEndCap = ponta;
+                        g.DrawLine(p, a, b);
+                    }
+                    break;
+                case Ferramenta.Retangulo:
+                case Ferramenta.Circulo:
+                    float x = Math.Min(a.X, b.X), y = Math.Min(a.Y, b.Y), w = Math.Abs(b.X - a.X), h = Math.Abs(b.Y - a.Y);
+                    if (t.Reto) { float l = Math.Max(w, h); w = h = l; if (b.X < a.X) x = a.X - l; if (b.Y < a.Y) y = a.Y - l; }
+                    if (w < 1 && h < 1) break;
+                    p.LineJoin = t.F == Ferramenta.Retangulo ? LineJoin.Miter : LineJoin.Round;
+                    if (t.F == Ferramenta.Retangulo) g.DrawRectangle(p, x, y, w, h);
+                    else g.DrawEllipse(p, x, y, w, h);
+                    break;
+            }
+        }
+    }
+
+    // Os tracos prontos de novo, com o fundo do modo atual
+    void Refazer()
+    {
+        using (Graphics g = Graphics.FromImage(feito))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            using (SolidBrush fundo = new SolidBrush(Color.FromArgb(Desenhando ? 1 : 0, 0, 0, 0)))
+                g.FillRectangle(fundo, 0, 0, largura, altura);
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            foreach (Traco t in tracos) Riscar(g, t);
+        }
+    }
+
+    void Montar()
+    {
+        if (tela == null) return;
+        using (Graphics g = Graphics.FromImage(tela))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(feito, 0, 0);
+            if (atual != null)
+            {
+                g.CompositingMode = CompositingMode.SourceOver;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Riscar(g, atual);
+            }
+        }
+        if (IsHandleCreated) Entregar();
+    }
+
+    // ---- Janela em camadas ----
+    [StructLayout(LayoutKind.Sequential)] struct Ponto { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Tamanho { public int Cx, Cy; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Mistura { public byte Op, Flags, Alpha, Formato; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct CabecalhoBmp
+    {
+        public int Tamanho, Largura, Altura; public short Planos, Bits; public int Compressao, TamImagem, XPpm, YPpm, Usadas, Importantes;
+    }
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dcDestino, ref Ponto pos, ref Tamanho tam, IntPtr dcOrigem, ref Ponto origem, int chave, ref Mistura mistura, int flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref CabecalhoBmp cab, uint uso, out IntPtr bits, IntPtr secao, uint desloc);
+
+    // A imagem mora numa DIB (alpha pre-multiplicado, como o Windows quer); o
+    // Bitmap do GDI+ escreve direto na mesma memoria, sem copia a cada quadro
+    void CriarDib()
+    {
+        CabecalhoBmp c = new CabecalhoBmp();
+        c.Tamanho = Marshal.SizeOf(typeof(CabecalhoBmp));
+        c.Largura = largura; c.Altura = -altura;   // de cima para baixo
+        c.Planos = 1; c.Bits = 32;
+        IntPtr telaDc = GetDC(IntPtr.Zero);
+        try
+        {
+            dcMem = CreateCompatibleDC(telaDc);
+            dib = CreateDIBSection(telaDc, ref c, 0, out bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero) throw new Exception("CreateDIBSection falhou");
+            dibAntiga = SelectObject(dcMem, dib);
+        }
+        finally { ReleaseDC(IntPtr.Zero, telaDc); }
+        tela = new Bitmap(largura, altura, largura * 4, PixelFormat.Format32bppPArgb, bits);
+    }
+
+    void Entregar()
+    {
+        IntPtr telaDc = GetDC(IntPtr.Zero);
+        try
+        {
+            Ponto pos = new Ponto { X = Left, Y = Top }, zero = new Ponto();
+            Tamanho tam = new Tamanho { Cx = largura, Cy = altura };
+            Mistura m = new Mistura { Op = 0, Flags = 0, Alpha = 255, Formato = 1 };   // AC_SRC_ALPHA
+            UpdateLayeredWindow(Handle, telaDc, ref pos, ref tam, dcMem, ref zero, 0, ref m, 2);   // ULW_ALPHA
+        }
+        finally { ReleaseDC(IntPtr.Zero, telaDc); }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Montar();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        relogio.Stop();
+        if (barra != null) { try { barra.Close(); } catch { } barra = null; }
+        if (Atual == this) Atual = null;
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (!disposing) return;
+        relogio.Dispose();
+        if (tela != null) { tela.Dispose(); tela = null; }
+        if (feito != null) { feito.Dispose(); feito = null; }
+        if (dcMem != IntPtr.Zero) { SelectObject(dcMem, dibAntiga); DeleteDC(dcMem); dcMem = IntPtr.Zero; }
+        if (dib != IntPtr.Zero) { DeleteObject(dib); dib = IntPtr.Zero; }
+    }
+}
+
+// Barra de ferramentas do desenho: no topo do monitor, sem roubar o foco
+// (WS_EX_NOACTIVATE) e sem sair na gravacao
+class BarraDesenho : Form
+{
+    readonly Desenho d;
+    readonly FlowLayoutPanel linha;
+    readonly ToolTip dicas = new ToolTip();
+
+    public BarraDesenho(Desenho dono)
+    {
+        d = dono;
+        Text = "Ferramentas de desenho";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        BackColor = Tema.Fundo;
+        Padding = new Padding(6);
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        linha = new FlowLayoutPanel();
+        linha.AutoSize = true;
+        linha.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        linha.WrapContents = false;
+        linha.BackColor = Tema.Fundo;
+        Controls.Add(linha);
+        Atualizar();
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x08000000 | 0x80 | 0x8;   // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+            return p;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+#if !TESTE
+        Capturas.Esconder(Handle);   // a barra nao sai no video; o desenho sai
+#endif
+    }
+
+    public void Posicionar()
+    {
+        Location = new Point(d.Left + (d.Width - Width) / 2, d.Top + 12);
+    }
+
+    Label Botao(string texto, string dica, bool marcado, Action clique, int largura = 0)
+    {
+        Label l = new Label();
+        l.Text = texto;
+        l.Font = Tema.Normal;
+        l.ForeColor = Tema.Texto;
+        l.BackColor = marcado ? Tema.Destaque : Tema.Campo;
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.AutoSize = largura == 0;
+        if (largura > 0) l.Size = new Size(largura, 34);
+        else { l.Padding = new Padding(10, 8, 10, 8); l.MinimumSize = new Size(34, 34); }
+        l.Margin = new Padding(2);
+        l.Cursor = Cursors.Hand;
+        l.UseMnemonic = false;
+        l.Click += delegate { clique(); };
+        dicas.SetToolTip(l, dica);
+        return l;
+    }
+
+    public void Atualizar()
+    {
+        linha.SuspendLayout();
+        // copia antes: Dispose tira o controle da lista e o foreach pulava metade
+        Control[] velhos = new Control[linha.Controls.Count];
+        linha.Controls.CopyTo(velhos, 0);
+        linha.Controls.Clear();
+        foreach (Control c in velhos) c.Dispose();
+        if (d.Desenhando)
+        {
+            linha.Controls.Add(Botao("✏ Caneta", "Caneta (P) — Shift faz linha reta", d.FerramentaAtual == Desenho.Ferramenta.Caneta, delegate { d.Escolher(Desenho.Ferramenta.Caneta); }));
+            linha.Controls.Add(Botao("▌ Marca-texto", "Marca-texto translúcido (M)", d.FerramentaAtual == Desenho.Ferramenta.MarcaTexto, delegate { d.Escolher(Desenho.Ferramenta.MarcaTexto); }));
+            linha.Controls.Add(Botao("➜ Seta", "Seta (A)", d.FerramentaAtual == Desenho.Ferramenta.Seta, delegate { d.Escolher(Desenho.Ferramenta.Seta); }));
+            linha.Controls.Add(Botao("▭", "Retângulo (R) — Shift faz quadrado", d.FerramentaAtual == Desenho.Ferramenta.Retangulo, delegate { d.Escolher(Desenho.Ferramenta.Retangulo); }));
+            linha.Controls.Add(Botao("◯", "Círculo (C) — Shift faz círculo perfeito", d.FerramentaAtual == Desenho.Ferramenta.Circulo, delegate { d.Escolher(Desenho.Ferramenta.Circulo); }));
+            for (int i = 0; i < Desenho.Cores.Length; i++)
+            {
+                int indice = i;
+                Label cor = Botao("", Desenho.NomesCores[i] + " (" + (i + 1) + ")", false, delegate { d.EscolherCor(indice); }, 30);
+                cor.BackColor = Desenho.Cores[i];
+                // borda clara: o preto sumia no fundo escuro da barra
+                cor.Paint += delegate(object s, PaintEventArgs e)
+                {
+                    Label l = (Label)s;
+                    using (Pen p = new Pen(Color.FromArgb(120, 255, 255, 255))) e.Graphics.DrawRectangle(p, 0, 0, l.Width - 1, l.Height - 1);
+                };
+                if (i == d.IndiceCor) { cor.Text = "●"; cor.ForeColor = i == 4 ? Color.Black : Color.White; }
+                linha.Controls.Add(cor);
+            }
+            linha.Controls.Add(Botao("−", "Mais fino (rodinha ou −)", false, delegate { d.MudarEspessura(-1); }, 30));
+            Label esp = Botao(((int)d.Espessura) + " px", "Espessura", false, delegate { }, 54);
+            esp.Cursor = Cursors.Default;
+            linha.Controls.Add(esp);
+            linha.Controls.Add(Botao("+", "Mais grosso (rodinha ou +)", false, delegate { d.MudarEspessura(1); }, 30));
+            linha.Controls.Add(Botao("↶", "Desfazer (Ctrl + Z ou botão direito)", false, delegate { d.Desfazer(); }, 34));
+            linha.Controls.Add(Botao("Limpar", "Apagar tudo (Delete)", false, delegate { d.Limpar(); }));
+            linha.Controls.Add(Botao("Usar o PC", "O desenho fica e o clique passa para os programas (Ctrl + Alt + D ou Espaço)", false, delegate { d.DefinirModo(false); }));
+        }
+        else
+        {
+            Label aviso = Botao("Desenho na tela", "", false, delegate { }, 0);
+            aviso.BackColor = Tema.Fundo; aviso.ForeColor = Tema.Suave; aviso.Cursor = Cursors.Default;
+            linha.Controls.Add(aviso);
+            linha.Controls.Add(Botao("✏ Desenhar", "Voltar a desenhar (Ctrl + Alt + D)", true, delegate { d.DefinirModo(true); }));
+            linha.Controls.Add(Botao("Limpar", "Apagar tudo", false, delegate { d.Limpar(); }));
+        }
+        linha.Controls.Add(Botao("✕", "Fechar e apagar (Esc)", false, delegate { d.Close(); }, 34));
+        linha.ResumeLayout();
+        if (IsHandleCreated) Posicionar();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) dicas.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
 // Janelas que nao devem aparecer nos clipes, gravacoes e prints (Windows 10 2004+)
 static class Capturas
 {
@@ -10431,8 +10995,8 @@ class Galeria : Form
     }
 
     // ---- Atalhos dos clipes: clique na caixa e aperte a combinacao ----
-    static readonly int[] AtalhosDaGaleria = { Config.SalvarClipe, Config.Gravar, Config.AbrirGaleria, Config.AlternarReplay };
-    readonly Label[] caixasAtalho = new Label[4];
+    static readonly int[] AtalhosDaGaleria = { Config.SalvarClipe, Config.Gravar, Config.DesenharNaTela, Config.AbrirGaleria, Config.AlternarReplay };
+    readonly Label[] caixasAtalho = new Label[AtalhosDaGaleria.Length];
 
     void SecaoAtalhos(ref int y)
     {

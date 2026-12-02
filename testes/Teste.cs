@@ -1133,6 +1133,86 @@ static class Teste
         TestarSalvamentoLongo(pasta);
     }
 
+    // ---- v2.3: desenhar na tela ----
+    static Color Px(Desenho d, int x, int y) { d.MontarAgora(); return d.Imagem.GetPixel(x, y); }
+
+    static void TestarDesenho(string saida)
+    {
+        string pasta = Path.Combine(saida, "desenho");
+        Directory.CreateDirectory(pasta);
+        WindowsFormsSynchronizationContext ctx = new WindowsFormsSynchronizationContext();
+        System.Threading.SynchronizationContext.SetSynchronizationContext(ctx);
+        Desenho.SemFoco = true;
+        Desenho.Abrir(new Rectangle(-4000, 0, 900, 500));
+        Desenho d = Desenho.Atual;
+        Ok(d != null && d.Visible, "desenho: abriu");
+        if (d == null) return;
+        Ok(d.Barra != null && d.Barra.Visible, "desenho: barra de ferramentas apareceu");
+        Ok(d.Desenhando && !d.ClicaAtravessa, "desenho: comeca desenhando (recebe o mouse)");
+        Ok(Px(d, 450, 250).A == 1, "desenho: fundo quase invisivel (alpha 1) para pegar o clique");
+
+        // caneta vermelha
+        d.EscolherCor(0); d.Escolher(Desenho.Ferramenta.Caneta);
+        d.Comecar(new Point(100, 100), false);
+        for (int x = 110; x <= 300; x += 10) d.Continuar(new Point(x, 100), false);
+        d.Concluir();
+        Color c = Px(d, 200, 100);
+        Ok(c.A == 255 && c.R > 200 && c.G < 90, "desenho: caneta vermelha opaca: " + c);
+        Ok(d.QuantosTracos == 1, "desenho: 1 traco");
+
+        // marca-texto amarelo: translucido
+        d.EscolherCor(1); d.Escolher(Desenho.Ferramenta.MarcaTexto);
+        d.Comecar(new Point(100, 200), false); d.Continuar(new Point(400, 200), false); d.Concluir();
+        c = Px(d, 250, 200);
+        Ok(c.A > 80 && c.A < 140, "desenho: marca-texto translucido (alpha " + c.A + ")");
+
+        // seta azul, retangulo verde (Shift = quadrado), circulo branco
+        d.EscolherCor(3); d.Escolher(Desenho.Ferramenta.Seta);
+        d.Comecar(new Point(500, 400), false); d.Continuar(new Point(700, 300), false); d.Concluir();
+        Ok(Px(d, 600, 350).A > 200, "desenho: seta");
+        d.EscolherCor(2); d.Escolher(Desenho.Ferramenta.Retangulo);
+        d.Comecar(new Point(500, 50), false); d.Continuar(new Point(650, 120), true); d.Concluir();
+        Ok(Px(d, 500, 150).A > 200, "desenho: Shift faz quadrado (lado 150)");
+        d.EscolherCor(4); d.Escolher(Desenho.Ferramenta.Circulo);
+        d.Comecar(new Point(720, 60), false); d.Continuar(new Point(860, 200), false); d.Concluir();
+        Ok(Px(d, 790, 60).A > 200, "desenho: circulo");
+        Ok(d.QuantosTracos == 5, "desenho: 5 tracos");
+        d.MontarAgora();
+        d.Imagem.Save(Path.Combine(pasta, "desenho.png"));
+        using (Bitmap b = new Bitmap(d.Barra.Width, d.Barra.Height)) { d.Barra.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); b.Save(Path.Combine(pasta, "barra.png")); }
+
+        // espessura com limites
+        float antes = d.Espessura;
+        for (int i = 0; i < 100; i++) d.MudarEspessura(1);
+        Ok(d.Espessura == 40, "desenho: espessura maxima 40");
+        for (int i = 0; i < 100; i++) d.MudarEspessura(-1);
+        Ok(d.Espessura == 2, "desenho: espessura minima 2");
+        d.Espessura = antes;
+
+        // desfazer
+        Ok(d.Desfazer() && d.QuantosTracos == 4 && Px(d, 790, 60).A <= 1, "desenho: desfazer tira o ultimo (circulo)");
+
+        // usar o PC: clique atravessa e o fundo some
+        d.DefinirModo(false);
+        Ok(!d.Desenhando && d.ClicaAtravessa, "desenho: modo usar o PC deixa o clique passar");
+        Ok(Px(d, 450, 480).A == 0 && Px(d, 200, 100).A == 255, "desenho: no modo usar o PC o fundo some e o desenho fica");
+        using (Bitmap b = new Bitmap(d.Barra.Width, d.Barra.Height)) { d.Barra.DrawToBitmap(b, new Rectangle(0, 0, b.Width, b.Height)); b.Save(Path.Combine(pasta, "barra-usar.png")); }
+        Desenho.Alternar();   // o atalho de novo volta a desenhar
+        Ok(d.Desenhando && !d.ClicaAtravessa && Px(d, 450, 480).A == 1, "desenho: o atalho volta a desenhar");
+
+        // limpar e fechar
+        d.Limpar();
+        Ok(d.QuantosTracos == 0 && Px(d, 200, 100).A == 1, "desenho: limpar apaga tudo");
+        d.Close();
+        Application.DoEvents();
+        Ok(Desenho.Atual == null, "desenho: fechar libera (o atalho abre um novo)");
+        Desenho.Abrir(new Rectangle(-4000, 0, 900, 500));   // fora da tela: o Alternar abriria no monitor do mouse
+        Ok(Desenho.Atual != null, "desenho: abre de novo depois de fechar");
+        if (Desenho.Atual != null) Desenho.Atual.Close();
+        Application.DoEvents();
+        Ok(Config.Padrao[Config.DesenharNaTela].Mods == (Atalho.Ctrl | Atalho.Alt) && Config.Padrao[Config.DesenharNaTela].Vk == 0x44, "desenho: atalho padrao Ctrl + Alt + D");
+    }
+
     // ---- v2.2: salvamento longo (progresso, cancelar, fechar no meio) ----
     static void TestarSalvamentoLongo(string pasta)
     {
@@ -1374,6 +1454,12 @@ static class Teste
         if (args.Length > 1 && args[1] == "editor")
         {
             TestarEditorClipe(saida);
+            Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
+            Environment.Exit(falhas == 0 ? 0 : 1);
+        }
+        if (args.Length > 1 && args[1] == "desenho")
+        {
+            TestarDesenho(saida);
             Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
             Environment.Exit(falhas == 0 ? 0 : 1);
         }
