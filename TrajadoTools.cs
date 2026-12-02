@@ -5786,6 +5786,7 @@ class App : ApplicationContext
         switch (acao)
         {
             case "abrir": Abrir(Janela.PgOtimizacao); return;
+            case "janela": Abrir(Janela.PgHistorico); return;   // atalho da area de trabalho
             case "jogo": AlternarModoJogo(); return;
         }
         ThreadPool.QueueUserWorkItem(delegate
@@ -10904,7 +10905,9 @@ static class MenuDireito
             using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Chave))
             {
                 k.SetValue("MUIVerb", "Trajado Tools");
-                k.SetValue("Icon", "\"" + exe + "\",0");
+                // SEM aspas: com "caminho",0 o Explorer nao acha o icone e
+                // mostra o generico (visto no PC do dono em 01/12/2026)
+                k.SetValue("Icon", exe + ",0");
                 k.SetValue("SubCommands", "");
                 for (int i = 0; i < Itens.GetLength(0); i++)
                     using (RegistryKey s = k.CreateSubKey(@"shell\" + Itens[i, 0]))
