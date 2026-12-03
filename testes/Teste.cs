@@ -616,6 +616,10 @@ static class Teste
         YtMusica.Buscar("legiao urbana tempo perdido");
         Console.WriteLine("busca 2 (conexao aberta): " + t.ElapsedMilliseconds + " ms");
         t.Restart();
+        List<Faixa> yt = YtMusica.BuscarYoutube("matue 333 ao vivo");
+        Console.WriteLine("busca no YouTube: " + yt.Count + " em " + t.ElapsedMilliseconds + " ms; 1o: " + (yt.Count > 0 ? yt[0].Titulo + " | " + yt[0].Info : "-"));
+        Ok(yt.Count >= 5 && yt[0].Artista.Length > 0 && yt[0].Duracao.Length > 0 && yt[0].Capa.StartsWith("https://i.ytimg.com/"), "busca no YouTube normal com canal, duracao e capa");
+        t.Restart();
         List<Faixa> mix = YtMusica.Mix("s2XQtjS_ZqQ");
         Console.WriteLine("mix: " + mix.Count + " em " + t.ElapsedMilliseconds + " ms");
         Ok(mix.Count >= 10, "mix trouxe musicas");
@@ -690,6 +694,19 @@ static class Teste
         Ok(Esperar(delegate { return jm.Lista.Faixas.Count >= 5; }, 15000), "janela mostra a busca");
         Pausa(1500);
         FotoForm(jm, Path.Combine(saida, "musica-busca.png"));
+        string primeiraMusica = jm.Lista.Faixas[0].Id;
+        jm.EscolherYoutube(true);
+        Ok(Musica.BuscaYoutube, "chave no YouTube");
+        Ok(Esperar(delegate { return jm.Lista.Faixas.Count >= 5 && jm.TextoStatus.Contains("vídeos do YouTube"); }, 15000), "trocar a chave busca de novo no YouTube: " + jm.TextoStatus);
+        Pausa(1500);
+        FotoForm(jm, Path.Combine(saida, "musica-youtube.png"));
+        // um video comum (nao e do catalogo do Music) baixa e toca igual
+        Faixa video = null;
+        foreach (Faixa x in jm.Lista.Faixas) if (x.Segundos > 60 && x.Segundos < 600 && x.Id != primeiraMusica) { video = x; break; }
+        string arqV = video != null ? YtDlp.BaixarAudio(video, Musica.PastaCache, null, out erro) : null;
+        Ok(arqV != null, "video comum baixado: " + (video != null ? video.Titulo : "-") + " " + erro);
+        jm.EscolherYoutube(false);
+        Ok(!Musica.BuscaYoutube && Esperar(delegate { return jm.Lista.Faixas.Count >= 5 && jm.TextoStatus.StartsWith("20 músicas"); }, 15000), "volta para Músicas");
         Musica.TocarAgora(r[0]);
         Ok(Esperar(delegate { return Musica.Tocando; }, 8000), "tocando pela fila");
         Ok(Esperar(delegate { return Musica.Fila.Count > 5; }, 15000), "mix entrou na fila: " + Musica.Fila.Count);

@@ -13064,7 +13064,7 @@ class Faixa
         }
     }
 
-    public string Link { get { return "https://music.youtube.com/watch?v=" + Id; } }
+    public string Link { get { return "https://www.youtube.com/watch?v=" + Id; } }
     public int Segundos { get { return LerTempo(Duracao); } }
 
     // O id vai para a linha de comando do yt-dlp: so aceita o formato do YouTube
@@ -13182,14 +13182,19 @@ static class YtMusica
     const string VersaoCliente = "1.20251124.01.00";
     const string SoMusicas = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";   // filtro "Músicas" da busca
 
-    static string Chamar(string ponto, string corpo)
+    const string VersaoYoutube = "2.20251124.01.00";
+    const string SoVideos = "EgIQAQ%3D%3D";   // filtro "Vídeos" da busca do YouTube normal
+
+    static string Chamar(string ponto, string corpo) { return Chamar("music.youtube.com", "WEB_REMIX", VersaoCliente, ponto, corpo); }
+
+    static string Chamar(string site, string cliente, string versao, string ponto, string corpo)
     {
-        string tudo = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"" + VersaoCliente +
+        string tudo = "{\"context\":{\"client\":{\"clientName\":\"" + cliente + "\",\"clientVersion\":\"" + versao +
                       "\",\"hl\":\"pt\",\"gl\":\"BR\"}}," + corpo + "}";
-        System.Net.HttpWebRequest r = Rede.Pedido("https://music.youtube.com/youtubei/v1/" + ponto + "?prettyPrint=false");
+        System.Net.HttpWebRequest r = Rede.Pedido("https://" + site + "/youtubei/v1/" + ponto + "?prettyPrint=false");
         r.Method = "POST";
         r.ContentType = "application/json";
-        r.Headers["Origin"] = "https://music.youtube.com";
+        r.Headers["Origin"] = "https://" + site;
         byte[] b = Encoding.UTF8.GetBytes(tudo);
         using (Stream s = r.GetRequestStream()) s.Write(b, 0, b.Length);
         using (System.Net.WebResponse resp = r.GetResponse())
@@ -13227,6 +13232,34 @@ static class YtMusica
             f.Titulo = Json.Runs(Json.Ir(it, "flexColumns.0.musicResponsiveListItemFlexColumnRenderer.text.runs"));
             f.LerLinha(Json.Runs(Json.Ir(it, "flexColumns.1.musicResponsiveListItemFlexColumnRenderer.text.runs")));
             f.Capa = Capa(Json.Ir(it, "thumbnail.musicThumbnailRenderer.thumbnail.thumbnails"));
+            Juntar(r, ja, f);
+        }
+        return r;
+    }
+
+    // Busca no YouTube normal (versoes ao vivo, covers, remixes, mixes de
+    // funk...), so videos com duracao: transmissao ao vivo nunca termina de baixar
+    public static List<Faixa> BuscarYoutube(string q)
+    {
+        object o = Json.Ler(Chamar("www.youtube.com", "WEB", VersaoYoutube, "search", "\"query\":" + Json.Aspas(q) + ",\"params\":\"" + SoVideos + "\""));
+        List<Dictionary<string, object>> itens = new List<Dictionary<string, object>>();
+        Json.Achar(o, "videoRenderer", itens);
+        List<Faixa> r = new List<Faixa>();
+        HashSet<string> ja = new HashSet<string>();
+        foreach (Dictionary<string, object> it in itens)
+        {
+            string d = Json.Ir(it, "lengthText.simpleText") as string ?? "";
+            if (Faixa.LerTempo(d) <= 0) continue;
+            Faixa f = new Faixa();
+            f.Id = Json.Ir(it, "videoId") as string;
+            f.Titulo = Json.Runs(Json.Ir(it, "title.runs"));
+            string canal = Json.Runs(Json.Ir(it, "ownerText.runs"));
+            if (canal.Length == 0) canal = Json.Runs(Json.Ir(it, "longBylineText.runs"));
+            foreach (string fim in new[] { " - Topic", " - Tópico" })
+                if (canal.EndsWith(fim)) canal = canal.Substring(0, canal.Length - fim.Length);
+            f.Artista = canal;
+            f.Duracao = d;
+            if (Faixa.IdValido(f.Id)) f.Capa = "https://i.ytimg.com/vi/" + f.Id + "/mqdefault.jpg";
             Juntar(r, ja, f);
         }
         return r;
@@ -13402,7 +13435,7 @@ static class YtDlp
         string args = "-f bestaudio/best --no-playlist --no-mtime --no-progress --no-warnings " +
                       "--cache-dir " + Ffmpeg.Aspas(Path.Combine(ConfigClipe.Local, "yt-dlp-cache")) + " " +
                       "-o " + Ffmpeg.Aspas(Path.Combine(pasta, "%(id)s.%(ext)s")) + " --print after_move:filepath ";
-        string url = " https://music.youtube.com/watch?v=" + f.Id;
+        string url = " https://www.youtube.com/watch?v=" + f.Id;   // serve para musica e para video comum
         string saida, err;
         int r = Rodar(args + url, 120000, cancelar, out saida, out err);
         if (r == -3) { erro = "cancelado"; return null; }
@@ -13844,6 +13877,7 @@ static class Musica
     public static int Indice = -1;
     public static int Volume = 70;
     public static bool Continuar = true;   // fila acabou: segue com musicas parecidas
+    public static bool BuscaYoutube;       // busca no YouTube normal em vez do YouTube Music
     public static string Status = "";
     public static bool Carregando, BuscandoMix;
     public static DateTime VerificadoYtDlp = DateTime.MinValue;
@@ -14281,7 +14315,7 @@ static class Musica
         {
             Directory.CreateDirectory(PastaDados);
             File.WriteAllText(ArqEstado,
-                "Volume=" + Volume + "\r\nContinuar=" + (Continuar ? "1" : "0") + "\r\nIndice=" + Indice +
+                "Volume=" + Volume + "\r\nContinuar=" + (Continuar ? "1" : "0") + "\r\nBusca=" + (BuscaYoutube ? "youtube" : "music") + "\r\nIndice=" + Indice +
                 "\r\nPosicao=" + ((int)Posicao) + "\r\nYtDlpVerificado=" + VerificadoYtDlp.ToString("yyyyMMddHHmm") + "\r\n");
         }
         catch (Exception ex) { App.Log("Erro ao salvar musica.ini: " + ex.Message); }
@@ -14302,6 +14336,7 @@ static class Musica
                 int n;
                 if (k == "Volume" && int.TryParse(v, out n)) Volume = Math.Max(0, Math.Min(100, n));
                 else if (k == "Continuar") Continuar = v == "1";
+                else if (k == "Busca") BuscaYoutube = v == "youtube";
                 else if (k == "Indice" && int.TryParse(v, out n)) Indice = n;
                 else if (k == "Posicao" && int.TryParse(v, out n)) posicaoGuardada = Math.Max(0, n);
                 else if (k == "YtDlpVerificado")
@@ -14520,6 +14555,50 @@ class ListaFaixas : ListBox
     }
 }
 
+// Chave de dois lados: "Músicas | YouTube"
+class ChaveFonte : Control
+{
+    static readonly Font Fonte = new Font("Segoe UI Semibold", 9f);
+    bool direita;
+    public event EventHandler Mudou;
+
+    public bool Direita { get { return direita; } set { direita = value; Invalidate(); } }
+
+    public ChaveFonte()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        Cursor = Cursors.Hand;
+        BackColor = Tema.Fundo;
+    }
+
+    public void Escolher(bool d)
+    {
+        if (d == direita) return;
+        Direita = d;
+        if (Mudou != null) Mudou(this, EventArgs.Empty);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left) Escolher(e.X >= Width / 2);
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Parent != null ? Parent.BackColor : BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (GraphicsPath p = Tema.Arredondado(r, 6)) g.FillPath(Tema.Pincel(Tema.Campo), p);
+        int meio = Width / 2;
+        Rectangle esq = new Rectangle(3, 3, meio - 4, Height - 7), dir = new Rectangle(meio + 1, 3, Width - meio - 5, Height - 7);
+        using (GraphicsPath p = Tema.Arredondado(direita ? dir : esq, 5)) g.FillPath(Tema.Pincel(Tema.Selecao), p);
+        TextRenderer.DrawText(g, "Músicas", Fonte, esq, direita ? Tema.Suave : Tema.Texto, Tema.Centro);
+        TextRenderer.DrawText(g, "YouTube", Fonte, dir, direita ? Tema.Texto : Tema.Suave, Tema.Centro);
+    }
+}
+
 // Capa grande da musica tocando
 class CapaGrande : Control
 {
@@ -14569,6 +14648,7 @@ class JanelaMusica : Form
     readonly Label bTocar, bAnterior, bProxima, bFavorita, bContinuar, bVolume;
     readonly BotaoAba[] abas;
     readonly ListaFaixas lista;
+    readonly ChaveFonte fonte;
     readonly CapaGrande capa;
     readonly Deslizador progresso, volume;
     readonly Timer relogio;
@@ -14651,12 +14731,28 @@ class JanelaMusica : Form
         busca.BackColor = Tema.Campo;
         busca.ForeColor = Tema.Texto;
         busca.Font = Tema.Normal;
-        busca.HandleCreated += delegate
-        {
-            Nativo.SendMessageTexto(busca.Handle, 0x1501, new IntPtr(1), "Buscar música ou artista, ou colar um link do YouTube");   // EM_SETCUEBANNER
-        };
+        busca.HandleCreated += delegate { DicaDaBusca(); };
         caixa.Controls.Add(busca);
+        // Onde buscar: catalogo do YouTube Music ou o YouTube normal
+        fonte = new ChaveFonte();
+        fonte.Dock = DockStyle.Right;
+        fonte.Width = 168;
+        fonte.Direita = Musica.BuscaYoutube;
+        fonte.Mudou += delegate
+        {
+            Musica.BuscaYoutube = fonte.Direita;
+            Musica.SalvarEstado();
+            DicaDaBusca();
+            string v0, l0;
+            if (busca.Text.Trim().Length > 0 && !YtMusica.LerLink(busca.Text, out v0, out l0)) Buscar();
+            busca.Focus();
+        };
+        dicas.SetToolTip(fonte, "Músicas: catálogo do YouTube Music (versões oficiais)\nYouTube: todos os vídeos (ao vivo, covers, remixes, mixes)");
+        Panel espaco = Painel(DockStyle.Right, Tema.Fundo);
+        espaco.Width = 8;
         barraBusca.Controls.Add(caixa);
+        barraBusca.Controls.Add(espaco);
+        barraBusca.Controls.Add(fonte);
 
         status = Rotulo("", Tema.Pequena, Tema.Suave, Tema.Fundo);
         status.Dock = DockStyle.Top;
@@ -14901,12 +14997,21 @@ class JanelaMusica : Form
     }
 
     // ---- Busca ----
+    void DicaDaBusca()
+    {
+        if (!busca.IsHandleCreated) return;
+        Nativo.SendMessageTexto(busca.Handle, 0x1501, new IntPtr(1), Musica.BuscaYoutube   // EM_SETCUEBANNER
+            ? "Buscar no YouTube (ao vivo, covers, remixes...) ou colar um link"
+            : "Buscar música ou artista, ou colar um link do YouTube");
+    }
+
     void Buscar()
     {
         string q = busca.Text.Trim();
         if (q.Length == 0) return;
         int g = ++geracaoBusca;
-        textoStatus = "Buscando…";
+        bool noYoutube = Musica.BuscaYoutube;
+        textoStatus = noYoutube ? "Buscando no YouTube…" : "Buscando…";
         statusErro = false;
         MostrarStatus();
         ThreadPool.QueueUserWorkItem(delegate
@@ -14917,7 +15022,7 @@ class JanelaMusica : Form
             try
             {
                 if (link) r = YtMusica.Proximas(v, li ?? (v != null ? "RDAMVM" + v : null));
-                else r = YtMusica.Buscar(q);
+                else r = noYoutube ? YtMusica.BuscarYoutube(q) : YtMusica.Buscar(q);
             }
             catch (Exception ex) { erro = ex.Message; App.Log("Busca de música: " + ex.Message); }
             if (!link && (r == null || r.Count == 0) && YtDlp.Caminho != null)
@@ -14932,7 +15037,7 @@ class JanelaMusica : Form
                     statusErro = r == null;
                     textoStatus = r == null ? "A busca falhou: " + erro
                                 : r.Count == 0 ? "Nada encontrado para “" + q + "”"
-                                : r.Count + (link ? " músicas no link" : " músicas") + Tema.Ponto + "dois cliques tocam" + Tema.Ponto + "botão direito tem mais opções";
+                                : r.Count + (link ? " músicas no link" : noYoutube ? " vídeos do YouTube" : " músicas") + Tema.Ponto + "dois cliques tocam" + Tema.Ponto + "botão direito tem mais opções";
                     MostrarAba(AbaResultados);
                     lista.TopIndex = 0;
                     MostrarStatus();
@@ -15042,6 +15147,7 @@ class JanelaMusica : Form
 
     // Para os testes
     public void BuscarTexto(string q) { busca.Text = q; Buscar(); }
+    public void EscolherYoutube(bool sim) { fonte.Escolher(sim); }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
