@@ -577,6 +577,150 @@ static class Teste
         return typeof(Janela).GetField(nome, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(j);
     }
 
+    // ---- Player de musica (v2.5) ----
+    static void Pausa(int ms) { Esperar(delegate { return false; }, ms); }
+
+    static void TestarMusica(string saida)
+    {
+        // JSON
+        object j = Json.Ler("{\"a\":[1,2.5,\"x\\u00e9\\\"y\"],\"b\":{\"c\":true,\"d\":null}}");
+        Ok(Json.Ir(j, "a.2") as string == "xé\"y", "json texto com escape");
+        Ok((double)Json.Ir(j, "a.1") == 2.5, "json numero");
+        Ok((bool)Json.Ir(j, "b.c") && Json.Ir(j, "b.d") == null && Json.Ir(j, "b.x") == null, "json caminho");
+        Ok(Json.Aspas("a\"b\\c\n") == "\"a\\\"b\\\\c\\u000a\"", "json aspas");
+
+        // Faixa
+        Faixa f = new Faixa();
+        f.LerLinha("Matuê • 333 • 5:24");
+        Ok(f.Artista == "Matuê" && f.Album == "333" && f.Duracao == "5:24", "linha da busca");
+        Faixa m = new Faixa();
+        m.LerLinha("Matuê • 333 • 2024");
+        Ok(m.Artista == "Matuê" && m.Album == "333" && m.Duracao == "", "linha do mix (ano fora)");
+        f.Id = "s2XQtjS_ZqQ"; f.Titulo = "333\tx";
+        Faixa f2 = Faixa.DaLinha(f.Linha());
+        Ok(f2 != null && f2.Titulo == "333 x" && f2.Duracao == "5:24", "faixa ida e volta");
+        Ok(!Faixa.IdValido("abc\" --exec x") && Faixa.IdValido("s2XQtjS_ZqQ"), "id validado");
+        Ok(Faixa.LerTempo("1:02:03") == 3723 && Faixa.LerTempo("2024") == 0, "tempo");
+        string v, l;
+        Ok(YtMusica.LerLink("https://www.youtube.com/watch?v=s2XQtjS_ZqQ&list=PLabc_123", out v, out l) && v == "s2XQtjS_ZqQ" && l == "PLabc_123", "link com lista");
+        Ok(YtMusica.LerLink("https://youtu.be/s2XQtjS_ZqQ?si=x", out v, out l) && v == "s2XQtjS_ZqQ" && l == null, "link curto");
+        Ok(!YtMusica.LerLink("matue 333", out v, out l), "texto nao e link");
+
+        // Rede
+        Stopwatch t = Stopwatch.StartNew();
+        List<Faixa> r = YtMusica.Buscar("matue 333");
+        Console.WriteLine("busca: " + r.Count + " em " + t.ElapsedMilliseconds + " ms; 1a: " + (r.Count > 0 ? r[0].Titulo + " | " + r[0].Info : "-"));
+        Ok(r.Count >= 5, "busca trouxe musicas");
+        Ok(r.Count > 0 && r[0].Artista.Length > 0 && r[0].Duracao.Length > 0 && r[0].Capa.StartsWith("https://"), "busca com artista, duracao e capa");
+        t.Restart();
+        YtMusica.Buscar("legiao urbana tempo perdido");
+        Console.WriteLine("busca 2 (conexao aberta): " + t.ElapsedMilliseconds + " ms");
+        t.Restart();
+        List<Faixa> mix = YtMusica.Mix("s2XQtjS_ZqQ");
+        Console.WriteLine("mix: " + mix.Count + " em " + t.ElapsedMilliseconds + " ms");
+        Ok(mix.Count >= 10, "mix trouxe musicas");
+        if (r.Count == 0 || mix.Count < 10) return;
+
+        // Download
+        Musica.Pasta = Path.Combine(saida, "musica");
+        Musica.PastaDados = Path.Combine(saida, "musica-dados");
+        if (Directory.Exists(Musica.Pasta)) Directory.Delete(Musica.Pasta, true);
+        if (Directory.Exists(Musica.PastaDados)) Directory.Delete(Musica.PastaDados, true);
+        Ok(YtDlp.Caminho != null, "yt-dlp achado: " + YtDlp.Caminho);
+        Console.WriteLine("yt-dlp: " + YtDlp.VersaoInstalada() + " / ultima: " + YtDlp.UltimaVersao());
+        string erro;
+        t.Restart();
+        string arq = YtDlp.BaixarAudio(r[0], Musica.PastaCache, null, out erro);
+        Console.WriteLine("download: " + t.ElapsedMilliseconds + " ms -> " + arq + " " + erro);
+        Ok(arq != null && new FileInfo(arq).Length > 500000, "audio baixado");
+        if (arq == null) return;
+        t.Restart();
+        Ok(YtDlp.BaixarAudio(r[0], Musica.PastaCache, null, out erro) == arq && t.ElapsedMilliseconds < 300, "segunda vez vem do cache");
+        string arqC = YtDlp.BaixarAudio(mix[5], Musica.PastaCache, delegate { return true; }, out erro);
+        Ok(arqC == null && erro == "cancelado", "download cancelado");
+        Ok(YtDlp.NoCache(Musica.PastaCache, mix[5].Id) == null, "cancelado nao fica no cache");
+
+        // Reproducao (volume 0: nao faz barulho)
+        Reproducao rp = new Reproducao(arq, 0, 0, false);
+        bool terminou = false;
+        string falhou = null;
+        rp.Terminou += delegate { terminou = true; };
+        rp.Falhou += delegate(string e) { falhou = e; };
+        rp.Iniciar();
+        Pausa(3000);
+        double p1 = rp.Posicao;
+        Console.WriteLine("tocou " + p1.ToString("0.00") + " s em 3 s; duracao " + rp.DuracaoMs + " ms; falha: " + falhou);
+        Ok(falhou == null && p1 > 2.0 && p1 < 3.3, "posicao anda junto com o relogio");
+        Ok(rp.DuracaoMs > 100000, "duracao lida do ffmpeg");
+        rp.Pausado = true;
+        Pausa(400);
+        double pa = rp.Posicao;
+        Pausa(1000);
+        Ok(Math.Abs(rp.Posicao - pa) < 0.05, "pausado nao anda");
+        rp.Pausado = false;
+        Pausa(1000);
+        Ok(rp.Posicao > pa + 0.6, "continuou depois de pausar");
+        rp.Parar();
+        Ok(!terminou && falhou == null, "parou sem erro");
+        int dur = rp.DuracaoMs;
+        Reproducao fim = new Reproducao(arq, dur / 1000.0 - 1.5, 0, false);
+        bool acabou = false;
+        fim.Terminou += delegate { acabou = true; };
+        fim.Iniciar();
+        Ok(Esperar(delegate { return acabou; }, 6000), "chega ao fim e avisa");
+        Ok(fim.Posicao > dur / 1000.0 - 1.0, "posicao no fim: " + fim.Posicao.ToString("0.0"));
+        string ruim = Path.Combine(saida, "ruim.webm");
+        File.WriteAllBytes(ruim, new byte[20000]);
+        Reproducao rr = new Reproducao(ruim, 0, 0, false);
+        string fr = null;
+        rr.Falhou += delegate(string e) { fr = e; };
+        rr.Iniciar();
+        Ok(Esperar(delegate { return fr != null; }, 5000), "arquivo estragado avisa: " + fr);
+
+        // Fila e janela (volume 0)
+        WindowsFormsSynchronizationContext ctx = new WindowsFormsSynchronizationContext();
+        System.Threading.SynchronizationContext.SetSynchronizationContext(ctx);
+        Musica.Iniciar(ctx);
+        Musica.DefinirVolume(0);
+        JanelaMusica jm = new JanelaMusica();
+        jm.Show();
+        Pausa(300);
+        FotoForm(jm, Path.Combine(saida, "musica-vazia.png"));
+        jm.BuscarTexto("matue 333");
+        Ok(Esperar(delegate { return jm.Lista.Faixas.Count >= 5; }, 15000), "janela mostra a busca");
+        Pausa(1500);
+        FotoForm(jm, Path.Combine(saida, "musica-busca.png"));
+        Musica.TocarAgora(r[0]);
+        Ok(Esperar(delegate { return Musica.Tocando; }, 8000), "tocando pela fila");
+        Ok(Esperar(delegate { return Musica.Fila.Count > 5; }, 15000), "mix entrou na fila: " + Musica.Fila.Count);
+        Pausa(1500);
+        FotoForm(jm, Path.Combine(saida, "musica-tocando.png"));
+        Musica.Ir(100);
+        Pausa(800);
+        Ok(Musica.Posicao >= 100 && Musica.Posicao < 102, "pulou para 1:40 (" + Musica.Posicao.ToString("0.0") + ")");
+        Ok(Esperar(delegate { return YtDlp.NoCache(Musica.PastaCache, Musica.Fila[Musica.Indice + 1].Id) != null; }, 40000), "proxima pre-baixada");
+        t.Restart();
+        Musica.Proxima();
+        Ok(Esperar(delegate { return Musica.Tocando && Musica.Indice == 1; }, 5000), "proxima tocou em " + t.ElapsedMilliseconds + " ms");
+        Musica.AlternarFavorita(Musica.Atual);
+        Ok(Musica.EhFavorita(Musica.Atual.Id) && File.Exists(Path.Combine(Musica.PastaDados, "musica-favoritas.txt")), "favoritou");
+        jm.MostrarAba(JanelaMusica.AbaFila);
+        Pausa(800);
+        FotoForm(jm, Path.Combine(saida, "musica-fila.png"));
+        Musica.Anterior();
+        Ok(Esperar(delegate { return Musica.Tocando && Musica.Indice == 0; }, 5000), "anterior");
+        Musica.PausarOuContinuar();
+        Ok(!Musica.Tocando, "pausou");
+        Ok(TeclasMidia.Pegar(), "teclas de midia ficam com o player depois de pausar");
+        Musica.Remover(0);
+        Ok(Musica.Indice == 0 && !Musica.Tocando, "tirar a pausada da fila nao toca a proxima sozinha");
+        Musica.Encerrar();
+        string ini = File.ReadAllText(Path.Combine(Musica.PastaDados, "musica.ini"));
+        Ok(ini.Contains("Volume=0") && File.Exists(Path.Combine(Musica.PastaDados, "musica-fila.txt")), "estado salvo");
+        jm.Close();
+        Ok(JanelaMusica.Atual == null, "janela fechou");
+    }
+
     // ---- Clipes e galeria ----
     static bool Esperar(Func<bool> condicao, int ms)
     {
@@ -1575,6 +1719,12 @@ static class Teste
         if (args.Length > 1 && args[1] == "otimizacao")
         {
             TestarOtimizacao(saida);
+            Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
+            Environment.Exit(falhas == 0 ? 0 : 1);
+        }
+        if (args.Length > 1 && args[1] == "musica")
+        {
+            TestarMusica(saida);
             Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
             Environment.Exit(falhas == 0 ? 0 : 1);
         }

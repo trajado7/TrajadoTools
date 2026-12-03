@@ -1,6 +1,6 @@
 # Trajado Tools
 
-Área de transferência, prints, clipes, gravação de tela, desenho na tela e otimização do PC para Windows, para quem usa uma instalação sem o `Win + V`, sem ferramenta de captura e sem a sobreposição da NVIDIA. Leve, em um único arquivo C#, sem nada para instalar além do que já vem no Windows (e do ffmpeg, para os vídeos).
+Área de transferência, prints, clipes, gravação de tela, desenho na tela, otimização do PC e player de música para Windows, para quem usa uma instalação sem o `Win + V`, sem ferramenta de captura e sem a sobreposição da NVIDIA. Leve, em um único arquivo C#, sem nada para instalar além do que já vem no Windows (e do ffmpeg, para os vídeos).
 
 Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pastas antigas são renomeadas sozinhas e nada se perde.
 
@@ -28,6 +28,12 @@ Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pas
   - **Programas que mais pesam:** CPU e memória em uso (como o Gerenciador de Tarefas) somando as janelas de cada programa, com **Fechar** (confirma no próprio botão) e ★ para fechar no modo jogo. Programas do Windows ficam de fora, inclusive os que o Windows reabre sozinho (pesquisa do Iniciar, serviços do driver da NVIDIA).
   - **Abrem com o Windows:** liga e desliga como o Gerenciador de Tarefas (nada é apagado).
   - **Ferramentas:** limpar cache de DNS, reiniciar o Explorer, esvaziar Lixeira, desligar a gravação em segundo plano do Xbox Game Bar e dicas de configuração do BlueStacks.
+- **Player de música (v2.5):** `Ctrl + Alt + M` abre um player leve, **sem navegador** (nada de Edge, WebView ou Chrome por baixo). A busca usa o catálogo do YouTube Music (só músicas, com artista, álbum, duração e capa) e aceita link do YouTube ou de playlist colado. O áudio é baixado pelo [yt-dlp](https://github.com/yt-dlp/yt-dlp) para um cache, decodificado pelo ffmpeg e tocado direto pela placa de som: sem vídeo, sem anúncio, alguns MB de memória.
+  - **Fila tipo rádio:** dois cliques numa música tocam ela, e as parecidas (o mix do YouTube Music) entram na fila. Quando a fila acaba, segue com mais parecidas (botão de repetir aceso; clique para desligar). A próxima música fica baixada antes da hora, então a troca é instantânea.
+  - **Favoritas**, **Tocar em seguida**, **Adicionar à fila** e **Copiar link** no botão direito. A fila, o volume e o ponto onde parou ficam guardados para a próxima vez.
+  - **Teclas de mídia** do teclado (tocar/pausar, próxima, anterior) controlam o player enquanto ele toca e até 15 minutos depois de pausar; fora disso, continuam indo para os outros programas. Com a janela fechada, um aviso mostra o nome da música (sem sair nos clipes).
+  - Na janela: `Enter` busca, `Espaço` pausa, `Ctrl + ←/→` anterior e próxima, `Ctrl + ↑/↓` volume, `Delete` tira da fila. Fechar a janela não para a música; o ícone perto do relógio também pausa e pula.
+  - O cache guarda no máximo 400 MB de músicas já ouvidas (as mais antigas saem primeiro) e pode ser apagado na limpeza da Otimização.
 - **Galeria (`Alt + Z`):** prints, clipes e gravações numa tela só, separados por dia, com o replay, a gravação e as configurações no topo. Um clique abre (vídeo no editor de clipes, print no editor de imagem); o botão direito também tem **Assistir no player**.
   - **Selecionar vários:** arraste um retângulo com o mouse (a tela rola sozinha perto da borda), clique no círculo do canto, use `Ctrl + clique`, `Shift + clique` ou `Ctrl + A`.
   - **Com a seleção:** copiar (cola como arquivos no WhatsApp, Discord ou numa pasta), mostrar na pasta, mandar para a Lixeira (`Delete`) ou **excluir permanentemente** (`Shift + Delete`, pede confirmação).
@@ -49,6 +55,7 @@ Até a versão 1.6 se chamava **ClipHistorico**. Ao abrir a versão nova, as pas
 | Desenhar na tela | `Ctrl + Alt + D` |
 | Ligar ou desligar o modo jogo | `Ctrl + Alt + G` |
 | Abrir a otimização | `Win + X` |
+| Abrir o player de música | `Ctrl + Alt + M` |
 
 No Histórico e nos Salvos, um clique mostra o item e o duplo clique (ou Enter) copia, cola e fecha.
 
@@ -57,6 +64,8 @@ No Histórico e nos Salvos, um clique mostra o item e o duplo clique (ou Enter) 
 Baixe o zip da versão mais recente em [Releases](../../releases), extraia em uma pasta e abra o `TrajadoTools.exe`. Requer Windows 10 ou mais novo com .NET Framework 4.5.
 
 Os clipes e as gravações precisam do [ffmpeg](https://ffmpeg.org) (versão 7 ou mais nova). Se ele não estiver no computador, use **Baixar o ffmpeg** nas configurações da galeria (`Alt + Z`). O programa baixa o pacote oficial do [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), com cerca de 115 MB, e guarda só o `ffmpeg.exe` em `%LOCALAPPDATA%\TrajadoTools\ffmpeg`. Ele também é encontrado se estiver ao lado do `.exe` ou no `PATH`.
+
+O player de música precisa do ffmpeg e do [yt-dlp](https://github.com/yt-dlp/yt-dlp). Sem o yt-dlp, a janela do player mostra um aviso: um clique baixa a versão oficial do GitHub (cerca de 24 MB), confere o hash SHA-256 publicado pelo projeto e guarda em `%LOCALAPPDATA%\TrajadoTools\yt-dlp`. A cada 2 dias, ao abrir o player, o programa vê se saiu versão nova e atualiza sozinho, porque o YouTube muda com frequência.
 
 ## Compilar
 
@@ -71,6 +80,8 @@ Rode o `compilar.bat`. Ele usa o compilador que já vem no Windows, fecha o prog
 | Clipes e gravações | `Vídeos\CLIPES` (dá para mudar) |
 | Replay, gravação em andamento e miniaturas | `%LOCALAPPDATA%\TrajadoTools` |
 | Salvos e configurações | `%APPDATA%\TrajadoTools` |
+| Fila, favoritas e volume do player | `%APPDATA%\TrajadoTools\musica*` |
+| Cache de músicas e o yt-dlp | `%LOCALAPPDATA%\TrajadoTools\musica` e `\yt-dlp` |
 
 O histórico fica em arquivos comuns, sem criptografia. Tudo o que você copiar, inclusive senhas, é gravado nessa pasta até vencer o prazo, sair da lista ou ser apagado. Use **Pausar captura** no ícone perto do relógio para evitar isso.
 
@@ -84,7 +95,7 @@ csc /target:exe /platform:x86 /define:TESTE /resource:emojis.gz,emojis.gz /out:t
 teste.exe <pasta para os arquivos de teste>
 ```
 
-`teste.exe <pasta> editor` testa o editor de clipes: monta um clipe como o replay faz, confere os quadros-chave lidos do .mp4 contra os do ffmpeg, corta, muda o volume, remove trechos do meio (e confere que som e vídeo saem com a mesma duração), abre a janela fora da tela (sem tirar o foco de ninguém) e salva fotos dela. `teste.exe <pasta> otimizacao` testa a limpeza numa pasta de teste (com arquivo em uso e um atalho de pasta apontando para fora, que não pode ser seguido), memória, lista de programas, planos de energia (só lendo), o menu do botão direito e a aba. `teste.exe <pasta> desenho` testa o desenho na tela (ferramentas, cores, desfazer, o modo que deixa o clique passar) numa janela fora da tela. `teste.exe <pasta> icone` gera o `icone.ico`.
+`teste.exe <pasta> editor` testa o editor de clipes: monta um clipe como o replay faz, confere os quadros-chave lidos do .mp4 contra os do ffmpeg, corta, muda o volume, remove trechos do meio (e confere que som e vídeo saem com a mesma duração), abre a janela fora da tela (sem tirar o foco de ninguém) e salva fotos dela. `teste.exe <pasta> otimizacao` testa a limpeza numa pasta de teste (com arquivo em uso e um atalho de pasta apontando para fora, que não pode ser seguido), memória, lista de programas, planos de energia (só lendo), o menu do botão direito e a aba. `teste.exe <pasta> desenho` testa o desenho na tela (ferramentas, cores, desfazer, o modo que deixa o clique passar) numa janela fora da tela. `teste.exe <pasta> musica` testa o player (precisa de internet): leitor de JSON, busca e mix do YouTube Music, download pelo yt-dlp (cache e cancelamento), a reprodução em volume 0 (posição, pausa, pular, fim da música, arquivo estragado), a fila, as favoritas e a janela, com fotos dela. `teste.exe <pasta> icone` gera o `icone.ico`.
 
 Deixe o mouse no monitor principal: o editor e a galeria abrem na tela do mouse, e os testes do editor contam com uma tela larga.
 

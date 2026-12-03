@@ -18,6 +18,7 @@
 //    Ctrl + Alt + D ..... desenhar na tela (para tutoriais gravados)
 //    Ctrl + Alt + G ..... ligar ou desligar o modo jogo
 //    Win + X ............ otimizacao (modo jogo, RAM, limpeza, programas)
+//    Ctrl + Alt + M ..... player de musica (sem navegador; teclas de midia)
 //
 //  Compilar: rode o compilar.bat (usa o compilador do proprio Windows).
 //  Escrito em C# 5 para funcionar com o csc.exe do .NET Framework 4.
@@ -171,7 +172,7 @@ static class Config
 
     // Acoes que tem atalho
     public const int AbrirHistorico = 0, AbrirEmotes = 1, PrintJanela = 2, PrintTela = 3, RecortarTela = 4,
-                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9, ModoJogo = 10, AbrirOtimizacao = 11;
+                     AbrirGaleria = 5, SalvarClipe = 6, AlternarReplay = 7, Gravar = 8, DesenharNaTela = 9, ModoJogo = 10, AbrirOtimizacao = 11, AbrirMusica = 12;
 
     public static readonly string[] NomesAcoes =
     {
@@ -186,7 +187,8 @@ static class Config
         "Iniciar ou parar a gravação",
         "Desenhar na tela",
         "Ligar ou desligar o modo jogo",
-        "Abrir a otimização"
+        "Abrir a otimização",
+        "Abrir o player de música"
     };
 
     public static readonly Atalho[] Padrao =
@@ -202,7 +204,8 @@ static class Config
         new Atalho(Atalho.Alt, 0x78),                 // Alt + F9
         new Atalho(Atalho.Ctrl | Atalho.Alt, 0x44),   // Ctrl + Alt + D
         new Atalho(Atalho.Ctrl | Atalho.Alt, 0x47),   // Ctrl + Alt + G
-        new Atalho(Atalho.Win, 0x58)                  // Win + X (substitui o menu do Win + X do Windows)
+        new Atalho(Atalho.Win, 0x58),                 // Win + X (substitui o menu do Win + X do Windows)
+        new Atalho(Atalho.Ctrl | Atalho.Alt, 0x4D)    // Ctrl + Alt + M
     };
 
     public static Atalho[] Atalhos = (Atalho[])Padrao.Clone();
@@ -1509,6 +1512,15 @@ class Nucleo : NativeWindow, IDisposable
             if (vk == teclaEngolida)
             {
                 if (!desce) teclaEngolida = 0;
+                return new IntPtr(1);
+            }
+
+            // Teclas de midia (tocar/pausar, proxima, anterior, parar): para o
+            // player enquanto ele toca; senao seguem para o Chrome e os outros
+            if (desce && vk >= 0xB0 && vk <= 0xB3 && !Gravando && TeclasMidia.Pegar())
+            {
+                Nativo.PostMessage(alvoMensagens, WM_ACAO, new IntPtr(1000 + vk), IntPtr.Zero);
+                teclaEngolida = vk;
                 return new IntPtr(1);
             }
 
@@ -5831,7 +5843,80 @@ class App : ApplicationContext
         autoRam.Start();
         if (AcaoInicial != null) { string a = AcaoInicial; AcaoInicial = null; contexto.Post(delegate { ExecutarAcao(a); }, null); }
 
+        // Player de musica (v2.5): so carrega a fila e as favoritas; nada toca sozinho
+        Musica.Iniciar(contexto);
+        Musica.Mudou += MusicaMudou;
+        Musica.Comecou += delegate(Faixa f)
+        {
+            if (!avisarFaixa) return;
+            avisarFaixa = false;
+            Aviso.Mostrar("♪ " + f.Titulo, f.Info, Tema.Destaque);
+        };
+
         Aparar();
+    }
+
+    // ---- Player de musica (Ctrl + Alt + M) ----
+    bool avisarFaixa;   // tecla de midia com a janela fechada: mostra o nome da proxima
+
+    void AlternarMusica()
+    {
+        JanelaMusica j = JanelaMusica.Atual;
+        if (j == null) { AbrirMusica(); return; }
+        if (j.WindowState == FormWindowState.Minimized) j.WindowState = FormWindowState.Normal;
+        else if (Nativo.GetForegroundWindow() == j.Handle) { j.Close(); return; }
+        j.Activate();
+        Nativo.SetForegroundWindow(j.Handle);
+    }
+
+    void AbrirMusica()
+    {
+        if (JanelaMusica.Atual != null) { AlternarMusica(); return; }
+        if (janela != null) janela.Fechar();
+        JanelaMusica j = new JanelaMusica();
+        j.Show();
+        j.Activate();
+        Nativo.SetForegroundWindow(j.Handle);
+        YtDlp.VerificarAtualizacao(delegate(string v) { App.Log("yt-dlp atualizado para " + v); });
+    }
+
+    bool JanelaMusicaNaFrente
+    {
+        get
+        {
+            JanelaMusica j = JanelaMusica.Atual;
+            return j != null && j.WindowState != FormWindowState.Minimized && Nativo.GetForegroundWindow() == j.Handle;
+        }
+    }
+
+    void TeclaDeMidia(int vk)
+    {
+        bool avisar = !JanelaMusicaNaFrente;
+        switch (vk)
+        {
+            case 0xB3:   // tocar / pausar
+                Musica.PausarOuContinuar();
+                if (avisar && Musica.Atual != null)
+                {
+                    if (Musica.Aberta) Aviso.Mostrar(Musica.Tocando ? "♪ " + Musica.Atual.Titulo : "Música pausada", Musica.Tocando ? Musica.Atual.Info : Musica.Atual.Titulo, Tema.Destaque);
+                    else avisarFaixa = true;
+                }
+                break;
+            case 0xB0: avisarFaixa = avisar; Musica.Proxima(); break;
+            case 0xB1: avisarFaixa = avisar; Musica.Anterior(); if (Musica.Aberta) avisarFaixa = false; break;
+            case 0xB2: if (Musica.Tocando) Musica.PausarOuContinuar(); break;
+        }
+    }
+
+    // O nome da musica aparece ao passar o mouse no icone perto do relogio
+    void MusicaMudou()
+    {
+        Faixa f = Musica.Atual;
+        string t = TextoBandeja;
+        if (f != null && (Musica.Tocando || Musica.Carregando)) t = "♪ " + f.Titulo + (f.Artista.Length > 0 ? " • " + f.Artista : "");
+        if (pausado) t = TextoBandeja + " (pausado)";
+        if (t.Length > 63) t = t.Substring(0, 62) + "…";
+        try { bandeja.Text = t; } catch { }
     }
 
     // ---- Otimizacao (janela propria no Win + X desde a v2.4.2) ----
@@ -5904,6 +5989,7 @@ class App : ApplicationContext
             case "abrir": AbrirOtimizacao(); return;
             case "janela": Abrir(Janela.PgHistorico); return;   // atalho da area de trabalho
             case "jogo": AlternarModoJogo(); return;
+            case "musica": AbrirMusica(); return;
         }
         ThreadPool.QueueUserWorkItem(delegate
         {
@@ -5975,6 +6061,12 @@ class App : ApplicationContext
         recortar.Click += delegate { RecortarTela(); };
         ToolStripMenuItem desenhar = new ToolStripMenuItem("Desenhar na tela");
         desenhar.Click += delegate { Desenho.Alternar(); };
+        ToolStripMenuItem musica = new ToolStripMenuItem("Música");
+        musica.Click += delegate { AbrirMusica(); };
+        ToolStripMenuItem musicaPausar = new ToolStripMenuItem("Pausar música");
+        musicaPausar.Click += delegate { Musica.PausarOuContinuar(); };
+        ToolStripMenuItem musicaProxima = new ToolStripMenuItem("Próxima música");
+        musicaProxima.Click += delegate { Musica.Proxima(); };
 
         ToolStripMenuItem pausar = new ToolStripMenuItem("Pausar captura");
         pausar.CheckOnClick = true;
@@ -6003,6 +6095,9 @@ class App : ApplicationContext
         {
             replay.Checked = ConfigClipe.Ligado;
             gravar.Text = Gravacao.Ativa ? "Parar gravação (" + Gravacao.Tempo + ")" : "Iniciar gravação";
+            bool temMusica = Musica.Atual != null && TeclasMidia.Usado;
+            musicaPausar.Visible = musicaProxima.Visible = temMusica;
+            musicaPausar.Text = Musica.Tocando || Musica.Carregando ? "Pausar música" : "Continuar música";
         };
 
         ToolStripMenuItem limpar = new ToolStripMenuItem("Limpar hist\u00f3rico");
@@ -6022,6 +6117,7 @@ class App : ApplicationContext
         menu.Items.AddRange(new ToolStripItem[] {
             abrir, salvos, emotes, recortar, desenhar, config, new ToolStripSeparator(),
             otimizar, itemModoJogo, new ToolStripSeparator(),
+            musica, musicaPausar, musicaProxima, new ToolStripSeparator(),
             galeria, salvarClipe, gravar, replay, new ToolStripSeparator(),
             pausar, pasta, new ToolStripSeparator(), limpar, sair });
         return menu;
@@ -6044,6 +6140,10 @@ class App : ApplicationContext
             case Config.DesenharNaTela: Desenho.Alternar(); break;
             case Config.ModoJogo:       AlternarModoJogo(); break;
             case Config.AbrirOtimizacao: AlternarOtimizacao(); break;
+            case Config.AbrirMusica:    AlternarMusica(); break;
+            default:
+                if (acao >= 1000 + 0xB0 && acao <= 1000 + 0xB3) TeclaDeMidia(acao - 1000);
+                break;
         }
     }
 
@@ -6472,6 +6572,9 @@ class App : ApplicationContext
         ModoJogo.Mudou -= ModoJogoMudou;   // saindo: sem aviso nem som
         ModoJogo.Desligar();   // devolve o plano de energia de antes
         if (janelaOtim != null) janelaOtim.Close();
+        if (JanelaMusica.Atual != null) JanelaMusica.Atual.Close();
+        Musica.Mudou -= MusicaMudou;
+        Musica.Encerrar();   // lembra a musica e o ponto onde parou
         if (autoRam != null) autoRam.Dispose();
         repetir.Dispose();
         limpeza.Dispose();
@@ -10347,6 +10450,7 @@ static class Otimizacao
         l.Add(new Categoria { Nome = "Logs do BlueStacks", Dica = "Registros antigos do emulador", Pastas = new[] { Path.Combine(comum, @"BlueStacks_nxt\Logs"), Path.Combine(comum, @"BlueStacks\Logs") }, Filtro = "*.log;*.log.*;*.txt" });
         l.Add(new Categoria { Nome = "Cache de shaders da placa", Dica = "Libera espaço, mas o jogo recria: pode engasgar nos primeiros minutos. Só use se o jogo estiver com defeito gráfico", Pastas = new[] { Path.Combine(local, @"NVIDIA\DXCache"), Path.Combine(local, @"NVIDIA\GLCache"), Path.Combine(local, "D3DSCache"), Path.Combine(local, @"AMD\DxCache"), Path.Combine(local, @"AMD\DxcCache") }, MarcadaPadrao = false });
         l.Add(new Categoria { Nome = "Temporários do Windows", Dica = "Windows\\Temp e downloads antigos do Windows Update (pede administrador)", Pastas = new[] { Path.Combine(win, "Temp"), Path.Combine(win, @"SoftwareDistribution\Download") }, Admin = true });
+        l.Add(new Categoria { Nome = "Cache do player de música", Dica = "Músicas já ouvidas (no máximo 400 MB). Apagar só faz baixar de novo quando tocar", Pastas = new[] { Musica.PastaCache }, MarcadaPadrao = false });
         // DESMARCADA de proposito: no PC do dono ela tinha 136 GB; esvaziar e
         // definitivo e nao pode sair de um "Limpar selecionados" distraido
         l.Add(new Categoria { Nome = "Lixeira", Dica = "Esvazia a Lixeira de todos os discos (não tem volta)", Lixeira = true, MarcadaPadrao = false });
@@ -11367,6 +11471,7 @@ class Deslizador : Control
     bool arrastando;
     public int Minimo, Maximo = 100;
     public event EventHandler Mexeu, Soltou;
+    public bool Arrastando { get { return arrastando; } }
 
     public int Valor
     {
@@ -12778,6 +12883,2175 @@ class Galeria : Form
         if (!abrindo && anterior != IntPtr.Zero) Nativo.SetForegroundWindow(anterior);
         dicas.Dispose();
         base.OnFormClosed(e);
+        App.Aparar();
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// 9c. PLAYER DE MUSICA (v2.5)
+// ---------------------------------------------------------------------
+// Sem navegador (o dono nao quer nada do Edge no PC, 02/12/2026): a busca e
+// o mix vem da API interna do YouTube Music, o audio e baixado pelo yt-dlp
+// para um cache, o ffmpeg decodifica e o som sai direto pelo waveOut.
+// Gasta poucos MB: nada de motor de pagina, video ou anuncio.
+
+// Leitor de JSON pequeno: objeto = Dictionary, lista = List, numero = double
+static class Json
+{
+    public static object Ler(string s)
+    {
+        int i = 0;
+        return Valor(s, ref i);
+    }
+
+    static void Pular(string s, ref int i) { while (i < s.Length && s[i] <= ' ') i++; }
+    static bool Comeca(string s, int i, string p) { return string.CompareOrdinal(s, i, p, 0, p.Length) == 0; }
+
+    static object Valor(string s, ref int i)
+    {
+        Pular(s, ref i);
+        char c = s[i];
+        if (c == '{')
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            i++; Pular(s, ref i);
+            if (s[i] == '}') { i++; return d; }
+            while (true)
+            {
+                Pular(s, ref i);
+                string k = Texto(s, ref i);
+                Pular(s, ref i);
+                if (s[i] != ':') throw new FormatException("JSON: faltou ':' em " + i);
+                i++;
+                d[k] = Valor(s, ref i);
+                Pular(s, ref i);
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == '}') { i++; return d; }
+                throw new FormatException("JSON: objeto quebrado em " + i);
+            }
+        }
+        if (c == '[')
+        {
+            List<object> l = new List<object>();
+            i++; Pular(s, ref i);
+            if (s[i] == ']') { i++; return l; }
+            while (true)
+            {
+                l.Add(Valor(s, ref i));
+                Pular(s, ref i);
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == ']') { i++; return l; }
+                throw new FormatException("JSON: lista quebrada em " + i);
+            }
+        }
+        if (c == '"') return Texto(s, ref i);
+        if (Comeca(s, i, "true")) { i += 4; return true; }
+        if (Comeca(s, i, "false")) { i += 5; return false; }
+        if (Comeca(s, i, "null")) { i += 4; return null; }
+        int ini = i;
+        while (i < s.Length && "+-0123456789.eE".IndexOf(s[i]) >= 0) i++;
+        if (i == ini) throw new FormatException("JSON: valor estranho em " + i);
+        double n;
+        double.TryParse(s.Substring(ini, i - ini), NumberStyles.Float, CultureInfo.InvariantCulture, out n);
+        return n;
+    }
+
+    static string Texto(string s, ref int i)
+    {
+        if (s[i] != '"') throw new FormatException("JSON: esperava texto em " + i);
+        i++;
+        StringBuilder sb = new StringBuilder();
+        while (i < s.Length)
+        {
+            char c = s[i++];
+            if (c == '"') return sb.ToString();
+            if (c != '\\') { sb.Append(c); continue; }
+            char e = s[i++];
+            switch (e)
+            {
+                case 'n': sb.Append('\n'); break;
+                case 't': sb.Append('\t'); break;
+                case 'r': sb.Append('\r'); break;
+                case 'b': sb.Append('\b'); break;
+                case 'f': sb.Append('\f'); break;
+                case 'u': sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; break;
+                default: sb.Append(e); break;
+            }
+        }
+        throw new FormatException("JSON: texto sem fim");
+    }
+
+    public static string Aspas(string s)
+    {
+        StringBuilder sb = new StringBuilder(s.Length + 2);
+        sb.Append('"');
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c < ' ') sb.Append("\\u").Append(((int)c).ToString("x4"));
+            else sb.Append(c);
+        }
+        return sb.Append('"').ToString();
+    }
+
+    // Todos os objetos com essa chave, em qualquer profundidade
+    public static void Achar(object o, string chave, List<Dictionary<string, object>> saida)
+    {
+        Dictionary<string, object> d = o as Dictionary<string, object>;
+        if (d != null)
+        {
+            foreach (KeyValuePair<string, object> kv in d)
+            {
+                if (kv.Key == chave)
+                {
+                    Dictionary<string, object> x = kv.Value as Dictionary<string, object>;
+                    if (x != null) saida.Add(x);
+                }
+                else Achar(kv.Value, chave, saida);
+            }
+            return;
+        }
+        List<object> l = o as List<object>;
+        if (l != null) foreach (object x in l) Achar(x, chave, saida);
+    }
+
+    // Caminho como "flexColumns.0.text.runs"; null se nao existir
+    public static object Ir(object o, string caminho)
+    {
+        foreach (string p in caminho.Split('.'))
+        {
+            if (o == null) return null;
+            Dictionary<string, object> d = o as Dictionary<string, object>;
+            if (d != null) { object v; o = d.TryGetValue(p, out v) ? v : null; continue; }
+            List<object> l = o as List<object>;
+            int n;
+            if (l != null && int.TryParse(p, out n)) { o = n >= 0 && n < l.Count ? l[n] : null; continue; }
+            return null;
+        }
+        return o;
+    }
+
+    // Junta os "text" de uma lista de "runs" do YouTube
+    public static string Runs(object runs)
+    {
+        List<object> l = runs as List<object>;
+        if (l == null) return "";
+        StringBuilder sb = new StringBuilder();
+        foreach (object r in l)
+        {
+            string t = Ir(r, "text") as string;
+            if (t != null) sb.Append(t);
+        }
+        return sb.ToString().Trim();
+    }
+}
+
+// Uma musica (da busca, da fila ou das favoritas)
+class Faixa
+{
+    public string Id = "", Titulo = "", Artista = "", Album = "", Duracao = "", Capa = "";
+
+    public string Info
+    {
+        get
+        {
+            List<string> p = new List<string>();
+            if (Artista.Length > 0) p.Add(Artista);
+            if (Album.Length > 0 && Album != Titulo) p.Add(Album);
+            if (Duracao.Length > 0) p.Add(Duracao);
+            return string.Join(" • ", p.ToArray());
+        }
+    }
+
+    public string Link { get { return "https://music.youtube.com/watch?v=" + Id; } }
+    public int Segundos { get { return LerTempo(Duracao); } }
+
+    // O id vai para a linha de comando do yt-dlp: so aceita o formato do YouTube
+    public static bool IdValido(string id)
+    {
+        if (id == null || id.Length != 11) return false;
+        foreach (char c in id)
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_')) return false;
+        return true;
+    }
+
+    // "5:24" ou "1:02:03" -> segundos (0 = nao e tempo)
+    public static int LerTempo(string d)
+    {
+        if (string.IsNullOrEmpty(d) || d.IndexOf(':') < 0) return 0;
+        int total = 0;
+        foreach (string p in d.Split(':'))
+        {
+            int n;
+            if (!int.TryParse(p, out n) || n < 0) return 0;
+            total = total * 60 + n;
+        }
+        return total;
+    }
+
+    public static string Tempo(double s)
+    {
+        int t = (int)Math.Max(0, s);
+        return t >= 3600 ? (t / 3600) + ":" + (t / 60 % 60).ToString("00") + ":" + (t % 60).ToString("00")
+                         : (t / 60) + ":" + (t % 60).ToString("00");
+    }
+
+    // "Matuê • 333 • 5:24" (busca) ou "Matuê • 333 • 2024" (mix)
+    public void LerLinha(string linha)
+    {
+        List<string> resto = new List<string>();
+        foreach (string x in (linha ?? "").Split(new[] { "•" }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string p = x.Trim();
+            if (p.Length == 0) continue;
+            if (LerTempo(p) > 0) { if (Duracao.Length == 0) Duracao = p; continue; }
+            int ano;
+            if (p.Length == 4 && int.TryParse(p, out ano)) continue;
+            string m = p.ToLowerInvariant();
+            if (m.Contains("visualiza") || m.Contains("views") || m.Contains("curtida") || m.Contains("likes") ||
+                m.Contains("tocou") || m.Contains("plays") || m.Contains("reprodu")) continue;
+            if (resto.Count == 0 && (m == "música" || m == "song" || m == "vídeo" || m == "video" || m == "single")) continue;
+            resto.Add(p);
+        }
+        if (resto.Count > 0) Artista = resto[0];
+        if (resto.Count > 1) Album = resto[1];
+    }
+
+    static string Limpo(string s) { return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '); }
+
+    public string Linha()
+    {
+        return Limpo(Id) + "\t" + Limpo(Titulo) + "\t" + Limpo(Artista) + "\t" + Limpo(Album) + "\t" + Limpo(Duracao) + "\t" + Limpo(Capa);
+    }
+
+    public static Faixa DaLinha(string l)
+    {
+        string[] p = (l ?? "").Split('\t');
+        if (p.Length < 2 || !IdValido(p[0])) return null;
+        Faixa f = new Faixa();
+        f.Id = p[0];
+        f.Titulo = p[1];
+        if (p.Length > 2) f.Artista = p[2];
+        if (p.Length > 3) f.Album = p[3];
+        if (p.Length > 4) f.Duracao = p[4];
+        if (p.Length > 5) f.Capa = p[5];
+        return f;
+    }
+
+    public Faixa Copia() { return DaLinha(Linha()); }
+}
+
+static class Rede
+{
+    public const string Navegador = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+    static bool pronta;
+
+    public static void Preparar()
+    {
+        if (pronta) return;
+        pronta = true;
+        System.Net.ServicePointManager.SecurityProtocol |= (System.Net.SecurityProtocolType)3072;   // TLS 1.2
+        System.Net.ServicePointManager.Expect100Continue = false;   // POST sem esperar o "100 continue"
+        if (System.Net.ServicePointManager.DefaultConnectionLimit < 8) System.Net.ServicePointManager.DefaultConnectionLimit = 8;
+    }
+
+    public static System.Net.HttpWebRequest Pedido(string url)
+    {
+        Preparar();
+        System.Net.HttpWebRequest r = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+        r.UserAgent = Navegador;
+        r.AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate;
+        r.Timeout = 15000;
+        r.ReadWriteTimeout = 15000;
+        return r;
+    }
+
+    public static string Texto(string url)
+    {
+        System.Net.HttpWebRequest r = Pedido(url);
+        using (System.Net.WebResponse resp = r.GetResponse())
+        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            return sr.ReadToEnd();
+    }
+}
+
+// API interna do YouTube Music (a mesma que o site usa): busca e mix
+static class YtMusica
+{
+    const string VersaoCliente = "1.20251124.01.00";
+    const string SoMusicas = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";   // filtro "Músicas" da busca
+
+    static string Chamar(string ponto, string corpo)
+    {
+        string tudo = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"" + VersaoCliente +
+                      "\",\"hl\":\"pt\",\"gl\":\"BR\"}}," + corpo + "}";
+        System.Net.HttpWebRequest r = Rede.Pedido("https://music.youtube.com/youtubei/v1/" + ponto + "?prettyPrint=false");
+        r.Method = "POST";
+        r.ContentType = "application/json";
+        r.Headers["Origin"] = "https://music.youtube.com";
+        byte[] b = Encoding.UTF8.GetBytes(tudo);
+        using (Stream s = r.GetRequestStream()) s.Write(b, 0, b.Length);
+        using (System.Net.WebResponse resp = r.GetResponse())
+        using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            return sr.ReadToEnd();
+    }
+
+    static string Capa(object lista)
+    {
+        List<object> l = lista as List<object>;
+        if (l == null || l.Count == 0) return "";
+        string url = Json.Ir(l[l.Count - 1], "url") as string ?? "";
+        if (!url.StartsWith("https://")) return "";
+        return System.Text.RegularExpressions.Regex.Replace(url, "=w\\d+-h\\d+", "=w120-h120");
+    }
+
+    static void Juntar(List<Faixa> r, HashSet<string> ja, Faixa f)
+    {
+        if (!Faixa.IdValido(f.Id) || f.Titulo.Length == 0 || !ja.Add(f.Id)) return;
+        r.Add(f);
+    }
+
+    public static List<Faixa> Buscar(string q)
+    {
+        object o = Json.Ler(Chamar("search", "\"query\":" + Json.Aspas(q) + ",\"params\":\"" + SoMusicas + "\""));
+        List<Dictionary<string, object>> itens = new List<Dictionary<string, object>>();
+        Json.Achar(o, "musicResponsiveListItemRenderer", itens);
+        List<Faixa> r = new List<Faixa>();
+        HashSet<string> ja = new HashSet<string>();
+        foreach (Dictionary<string, object> it in itens)
+        {
+            Faixa f = new Faixa();
+            f.Id = Json.Ir(it, "playlistItemData.videoId") as string
+                ?? Json.Ir(it, "flexColumns.0.musicResponsiveListItemFlexColumnRenderer.text.runs.0.navigationEndpoint.watchEndpoint.videoId") as string;
+            f.Titulo = Json.Runs(Json.Ir(it, "flexColumns.0.musicResponsiveListItemFlexColumnRenderer.text.runs"));
+            f.LerLinha(Json.Runs(Json.Ir(it, "flexColumns.1.musicResponsiveListItemFlexColumnRenderer.text.runs")));
+            f.Capa = Capa(Json.Ir(it, "thumbnail.musicThumbnailRenderer.thumbnail.thumbnails"));
+            Juntar(r, ja, f);
+        }
+        return r;
+    }
+
+    // Fila do "next": o mix de uma musica (RDAMVM + id) ou uma playlist
+    public static List<Faixa> Proximas(string video, string lista)
+    {
+        string corpo = "\"isAudioOnly\":true";
+        if (video != null) corpo += ",\"videoId\":" + Json.Aspas(video);
+        if (lista != null) corpo += ",\"playlistId\":" + Json.Aspas(lista);
+        object o = Json.Ler(Chamar("next", corpo));
+        List<Dictionary<string, object>> itens = new List<Dictionary<string, object>>();
+        Json.Achar(o, "playlistPanelVideoRenderer", itens);
+        List<Faixa> r = new List<Faixa>();
+        HashSet<string> ja = new HashSet<string>();
+        foreach (Dictionary<string, object> it in itens)
+        {
+            Faixa f = new Faixa();
+            f.Id = Json.Ir(it, "videoId") as string;
+            f.Titulo = Json.Runs(Json.Ir(it, "title.runs"));
+            f.LerLinha(Json.Runs(Json.Ir(it, "longBylineText.runs")));
+            string d = Json.Runs(Json.Ir(it, "lengthText.runs"));
+            if (Faixa.LerTempo(d) > 0) f.Duracao = d;
+            f.Capa = Capa(Json.Ir(it, "thumbnail.thumbnails"));
+            Juntar(r, ja, f);
+        }
+        return r;
+    }
+
+    public static List<Faixa> Mix(string id) { return Proximas(id, "RDAMVM" + id); }
+
+    // Link do YouTube ou do YouTube Music colado na busca
+    public static bool LerLink(string t, out string video, out string lista)
+    {
+        video = null; lista = null;
+        if (t.IndexOf("youtu", StringComparison.OrdinalIgnoreCase) < 0) return false;
+        System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(t, "(?:[?&]v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})");
+        if (m.Success) video = m.Groups[1].Value;
+        System.Text.RegularExpressions.Match l = System.Text.RegularExpressions.Regex.Match(t, "[?&]list=([A-Za-z0-9_-]+)");
+        if (l.Success) lista = l.Groups[1].Value;
+        return video != null || lista != null;
+    }
+}
+
+// O yt-dlp (programa livre que baixa o audio do YouTube), na versao em pasta:
+// abre em 0,4 s, contra varios segundos do .exe unico, que se descompacta toda vez
+static class YtDlp
+{
+    public static string Pasta = Path.Combine(ConfigClipe.Local, "yt-dlp");
+    const string Repo = "https://github.com/yt-dlp/yt-dlp/releases";
+    public static volatile int Progresso = -1;   // instalando: 0 a 100
+    static readonly object trava = new object();
+    static int rodando;                          // processos abertos (nao troca a pasta com eles abertos)
+
+    public static string Caminho
+    {
+        get
+        {
+            string p = Path.Combine(Pasta, "yt-dlp.exe");
+            if (File.Exists(p)) return p;
+            foreach (string d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+                if (d.Trim().Length > 0)
+                    try { string c = Path.Combine(d.Trim().Trim('"'), "yt-dlp.exe"); if (File.Exists(c)) return c; } catch { }
+            return null;
+        }
+    }
+
+    // O YouTube pede um motor de JavaScript para alguns formatos. Sem ele o
+    // yt-dlp ainda acha o audio (testado em 02/12/2026); com falha, tenta com ele.
+    static string MotorJs()
+    {
+        List<string> c = new List<string>();
+        foreach (string d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            if (d.Trim().Length > 0)
+                try { c.Add(Path.Combine(d.Trim().Trim('"'), "deno.exe")); c.Add(Path.Combine(d.Trim().Trim('"'), "node.exe")); } catch { }
+        c.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ferramentas", "node", "node.exe"));
+        foreach (string f in c)
+            if (File.Exists(f)) return (f.EndsWith("deno.exe", StringComparison.OrdinalIgnoreCase) ? "deno:" : "node:") + f;
+        return null;
+    }
+
+    // Codigo de saida; -1 = passou do tempo, -2 = sem yt-dlp, -3 = cancelado
+    public static int Rodar(string args, int msMax, Func<bool> cancelar, out string saida, out string erro)
+    {
+        saida = ""; erro = "";
+        string exe = Caminho;
+        if (exe == null) { erro = "o yt-dlp não está instalado"; return -2; }
+        StringBuilder so = new StringBuilder(), se = new StringBuilder();
+        using (Process p = new Process())
+        {
+            p.StartInfo = new ProcessStartInfo(exe, args);
+            p.StartInfo.UseShellExecute = false;
+            p.StartInfo.CreateNoWindow = true;
+            p.StartInfo.RedirectStandardOutput = true;
+            p.StartInfo.RedirectStandardError = true;
+            p.StartInfo.StandardOutputEncoding = Encoding.UTF8;
+            p.StartInfo.StandardErrorEncoding = Encoding.UTF8;
+            p.StartInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
+            p.StartInfo.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (so) if (so.Length < 200000) so.AppendLine(e.Data); };
+            p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (se) if (se.Length < 20000) se.AppendLine(e.Data); };
+            lock (trava) { p.Start(); rodando++; }
+            try
+            {
+                Trabalho.Prender(p);
+                try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                Stopwatch relogio = Stopwatch.StartNew();
+                bool terminou, cancelou = false;
+                while (!(terminou = p.WaitForExit(150)))
+                {
+                    if (cancelar != null && cancelar()) { cancelou = true; break; }
+                    if (relogio.ElapsedMilliseconds > msMax) break;
+                }
+                if (!terminou) try { p.Kill(); } catch { }
+                p.WaitForExit(3000);
+                lock (so) saida = so.ToString();
+                lock (se) erro = Resumo(se.ToString());
+                if (cancelou) return -3;
+                return terminou ? p.ExitCode : -1;
+            }
+            finally { lock (trava) rodando--; }
+        }
+    }
+
+    // "ERROR: [youtube] abc: Video unavailable" -> "Video unavailable"
+    static string Resumo(string s)
+    {
+        string achado = null;
+        foreach (string l0 in s.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string l = l0.Trim();
+            if (l.StartsWith("ERROR:")) achado = l.Substring(6).Trim();
+            else if (achado == null && l.Length > 0 && !l.StartsWith("WARNING")) achado = l;
+        }
+        if (achado == null) return "";
+        while (achado.StartsWith("[") && achado.IndexOf(']') > 0) achado = achado.Substring(achado.IndexOf(']') + 1).Trim();
+        int dois = achado.IndexOf(": ");
+        if (dois == 11 && Faixa.IdValido(achado.Substring(0, 11))) achado = achado.Substring(13);
+        return achado.Length > 160 ? achado.Substring(0, 160) + "..." : achado;
+    }
+
+    // Arquivo ja baixado (sem os .part de download pela metade)
+    public static string NoCache(string pasta, string id)
+    {
+        try
+        {
+            if (!Directory.Exists(pasta)) return null;
+            foreach (string f in Directory.GetFiles(pasta, id + ".*"))
+            {
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                if (ext == ".part" || ext == ".ytdl" || ext == ".temp" || ext == ".tmp") continue;
+                if (Path.GetFileNameWithoutExtension(f) != id) continue;
+                FileInfo fi = new FileInfo(f);
+                if (fi.Length < 10000) continue;
+                try { fi.LastWriteTimeUtc = DateTime.UtcNow; } catch { }   // usado agora: fica no cache
+                return f;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    public static string BaixarAudio(Faixa f, string pasta, Func<bool> cancelar, out string erro)
+    {
+        erro = null;
+        if (!Faixa.IdValido(f.Id)) { erro = "música inválida"; return null; }
+        string pronto = NoCache(pasta, f.Id);
+        if (pronto != null) return pronto;
+        Directory.CreateDirectory(pasta);
+        string args = "-f bestaudio/best --no-playlist --no-mtime --no-progress --no-warnings " +
+                      "--cache-dir " + Ffmpeg.Aspas(Path.Combine(ConfigClipe.Local, "yt-dlp-cache")) + " " +
+                      "-o " + Ffmpeg.Aspas(Path.Combine(pasta, "%(id)s.%(ext)s")) + " --print after_move:filepath ";
+        string url = " https://music.youtube.com/watch?v=" + f.Id;
+        string saida, err;
+        int r = Rodar(args + url, 120000, cancelar, out saida, out err);
+        if (r == -3) { erro = "cancelado"; return null; }
+        if (r != 0 && r != -2)
+        {
+            string js = MotorJs();
+            if (js != null)
+            {
+                string err2;
+                r = Rodar(args + "--js-runtimes " + Ffmpeg.Aspas(js) + url, 120000, cancelar, out saida, out err2);
+                if (r == -3) { erro = "cancelado"; return null; }
+                if (err2.Length > 0) err = err2;
+            }
+        }
+        pronto = NoCache(pasta, f.Id);
+        if (pronto != null) return pronto;
+        erro = err.Length > 0 ? err : "o yt-dlp saiu com erro " + r;
+        return null;
+    }
+
+    // Reserva da busca, se a API do YouTube Music mudar
+    public static List<Faixa> Buscar(string q)
+    {
+        string limpo = q.Replace("\"", " ").Replace("\\", " ").Trim();
+        string saida, erro;
+        int r = Rodar("--flat-playlist --no-warnings --print \"%(id)s\t%(title)s\t%(duration)s\t%(channel)s\" " +
+                      Ffmpeg.Aspas("ytsearch15:" + limpo), 40000, null, out saida, out erro);
+        if (r != 0) throw new Exception(erro.Length > 0 ? erro : "a busca do yt-dlp falhou (" + r + ")");
+        List<Faixa> l = new List<Faixa>();
+        foreach (string linha in saida.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] p = linha.Split('\t');
+            if (p.Length < 4 || !Faixa.IdValido(p[0])) continue;
+            Faixa f = new Faixa();
+            f.Id = p[0]; f.Titulo = p[1];
+            double s;
+            if (double.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out s) && s > 0) f.Duracao = Faixa.Tempo(s);
+            if (p[3] != "NA") f.Artista = p[3];
+            f.Capa = "https://i.ytimg.com/vi/" + f.Id + "/mqdefault.jpg";
+            l.Add(f);
+        }
+        return l;
+    }
+
+    // ---- Instalar e atualizar (pacote oficial do GitHub, com o hash conferido) ----
+    static string ArqVersao { get { return Path.Combine(Pasta, "versao.txt"); } }
+
+    public static string VersaoInstalada()
+    {
+        try { if (File.Exists(ArqVersao)) return File.ReadAllText(ArqVersao).Trim(); } catch { }
+        if (Caminho == null) return null;
+        string saida, erro;
+        if (Rodar("--version", 15000, null, out saida, out erro) != 0) return null;
+        string v = saida.Trim();
+        try { if (v.Length > 0 && File.Exists(Path.Combine(Pasta, "yt-dlp.exe"))) File.WriteAllText(ArqVersao, v); } catch { }
+        return v;
+    }
+
+    // "2026.11.23": o GitHub redireciona /latest para /tag/<versao>
+    public static string UltimaVersao()
+    {
+        System.Net.HttpWebRequest r = Rede.Pedido(Repo + "/latest");
+        r.Method = "HEAD";
+        r.AllowAutoRedirect = false;
+        System.Net.HttpWebResponse resp;
+        try { resp = (System.Net.HttpWebResponse)r.GetResponse(); }
+        catch (System.Net.WebException ex) { resp = ex.Response as System.Net.HttpWebResponse; if (resp == null) throw; }
+        using (resp)
+        {
+            string loc = resp.Headers["Location"] ?? "";
+            int i = loc.LastIndexOf("/tag/");
+            if (i < 0) throw new Exception("não achei a versão nova do yt-dlp");
+            return loc.Substring(i + 5).Trim();
+        }
+    }
+
+    public static void Instalar(Action<int> progresso, Action<string> fim)
+    {
+        if (Progresso >= 0) return;
+        Progresso = 0;
+        Thread t = new Thread(delegate()
+        {
+            string zip = Path.Combine(Path.GetTempPath(), "TrajadoTools-yt-dlp.zip");
+            string novo = Pasta + ".novo";
+            string erro = null;
+            try
+            {
+                string versao = UltimaVersao();
+                string baseUrl = Repo + "/download/" + versao + "/";
+                using (System.Net.WebResponse resp = Rede.Pedido(baseUrl + "yt-dlp_win.zip").GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                using (FileStream fz = File.Create(zip))
+                {
+                    long total = resp.ContentLength, lido = 0;
+                    byte[] buf = new byte[81920];
+                    int n, ultimo = -1;
+                    while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        fz.Write(buf, 0, n);
+                        lido += n;
+                        int pct = total > 0 ? (int)(lido * 95 / total) : 0;
+                        if (pct != ultimo) { ultimo = pct; Progresso = pct; if (progresso != null) progresso(pct); }
+                    }
+                }
+
+                string somas = Rede.Texto(baseUrl + "SHA2-256SUMS");
+                string esperado = null;
+                foreach (string l in somas.Split('\n'))
+                    if (l.Trim().EndsWith(" yt-dlp_win.zip")) esperado = l.Trim().Split(' ')[0].ToLowerInvariant();
+                string real;
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                using (FileStream fz = File.OpenRead(zip))
+                    real = BitConverter.ToString(sha.ComputeHash(fz)).Replace("-", "").ToLowerInvariant();
+                if (esperado == null || esperado != real) throw new Exception("o pacote baixado não confere com o do site oficial");
+
+                if (Directory.Exists(novo)) Directory.Delete(novo, true);
+                Directory.CreateDirectory(novo);
+                string raiz = Path.GetFullPath(novo) + Path.DirectorySeparatorChar;
+                using (FileStream fz = File.OpenRead(zip))
+                using (ZipArchive z = new ZipArchive(fz, ZipArchiveMode.Read))
+                    foreach (ZipArchiveEntry e in z.Entries)
+                    {
+                        string destino = Path.GetFullPath(Path.Combine(novo, e.FullName));
+                        if (!destino.StartsWith(raiz, StringComparison.OrdinalIgnoreCase)) continue;   // nunca fora da pasta
+                        if (e.FullName.EndsWith("/") || e.Name.Length == 0) { Directory.CreateDirectory(destino); continue; }
+                        Directory.CreateDirectory(Path.GetDirectoryName(destino));
+                        using (Stream es = e.Open())
+                        using (FileStream fo = File.Create(destino))
+                            es.CopyTo(fo);
+                    }
+                if (!File.Exists(Path.Combine(novo, "yt-dlp.exe"))) throw new Exception("o yt-dlp.exe não veio no pacote");
+                File.WriteAllText(Path.Combine(novo, "versao.txt"), versao);
+
+                // Troca a pasta quando nenhum yt-dlp estiver aberto
+                Stopwatch espera = Stopwatch.StartNew();
+                while (true)
+                {
+                    lock (trava)
+                    {
+                        if (rodando == 0)
+                        {
+                            string velha = Pasta + ".velha";
+                            if (Directory.Exists(velha)) try { Directory.Delete(velha, true); } catch { velha = Pasta + ".velha" + DateTime.Now.Ticks; }
+                            if (Directory.Exists(Pasta)) Directory.Move(Pasta, velha);
+                            Directory.Move(novo, Pasta);
+                            try { if (Directory.Exists(velha)) Directory.Delete(velha, true); } catch { }
+                            break;
+                        }
+                    }
+                    if (espera.ElapsedMilliseconds > 120000) throw new Exception("o yt-dlp ficou ocupado");
+                    Thread.Sleep(300);
+                }
+                if (progresso != null) progresso(100);
+            }
+            catch (Exception ex)
+            {
+                erro = ex.Message;
+                App.Log("Erro ao instalar o yt-dlp: " + ex.Message);
+                try { if (Directory.Exists(novo)) Directory.Delete(novo, true); } catch { }
+            }
+            finally { try { File.Delete(zip); } catch { } Progresso = -1; }
+            if (fim != null) try { fim(erro); } catch { }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // O YouTube muda e o yt-dlp acompanha: confere a versao no maximo a cada 2 dias
+    public static void VerificarAtualizacao(Action<string> atualizou)
+    {
+        if (Caminho == null || Progresso >= 0) return;
+        if ((DateTime.Now - Musica.VerificadoYtDlp).TotalDays < 2) return;
+        Musica.VerificadoYtDlp = DateTime.Now;
+        Musica.SalvarEstado();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                string tem = VersaoInstalada(), nova = UltimaVersao();
+                if (tem == null || tem == nova || !File.Exists(Path.Combine(Pasta, "yt-dlp.exe"))) return;
+                Instalar(null, delegate(string erro) { if (erro == null && atualizou != null) atualizou(nova); });
+            }
+            catch (Exception ex) { App.Log("Verificar yt-dlp: " + ex.Message); }
+        });
+    }
+}
+
+// Toca um arquivo de audio: ffmpeg decodifica para PCM e o waveOut toca.
+// Uma por faixa (pular para outro ponto = fecha e abre outra).
+class Reproducao
+{
+    public const int Taxa = 48000, PorSegundo = Taxa * 4, Pedaco = PorSegundo / 25;   // pedacos de 40 ms
+    const int Buffers = 8;                                                             // 320 ms na placa
+    const int Reserva = 100;                                                           // 4 s ja decodificados
+
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
+    struct FormatoOnda { public short wFormatTag, nChannels; public int nSamplesPerSec, nAvgBytesPerSec; public short nBlockAlign, wBitsPerSample, cbSize; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct CabecalhoOnda { public IntPtr lpData; public int dwBufferLength, dwBytesRecorded; public IntPtr dwUser; public int dwFlags, dwLoops; public IntPtr lpNext, reserved; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TempoMm { public int wType, u, extra; }
+
+    [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr h, uint device, ref FormatoOnda f, IntPtr callback, IntPtr instance, int flags);
+    [DllImport("winmm.dll")] static extern int waveOutPrepareHeader(IntPtr h, IntPtr hdr, int tam);
+    [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr h, IntPtr hdr, int tam);
+    [DllImport("winmm.dll")] static extern int waveOutWrite(IntPtr h, IntPtr hdr, int tam);
+    [DllImport("winmm.dll")] static extern int waveOutPause(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveOutRestart(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr h);
+    [DllImport("winmm.dll")] static extern int waveOutGetPosition(IntPtr h, ref TempoMm t, int tam);
+
+    readonly string arquivo;
+    readonly double inicio;
+    volatile bool parar;
+    public volatile bool Pausado;
+    public volatile int Volume;       // 0 a 100
+    public volatile int DuracaoMs;    // lida do ffmpeg (0 = ainda nao sabe)
+    volatile int tocadosMs;
+    public volatile string ErroFfmpeg = "";
+    Thread thread;
+    Process ff;
+
+    public event Action Terminou;         // thread de fundo
+    public event Action<string> Falhou;   // thread de fundo
+
+    public string Arquivo { get { return arquivo; } }
+    public double Posicao { get { return inicio + tocadosMs / 1000.0; } }
+
+    public Reproducao(string arquivo, double inicio, int volume, bool pausado)
+    {
+        this.arquivo = arquivo;
+        this.inicio = Math.Max(0, inicio);
+        Volume = volume;
+        Pausado = pausado;
+    }
+
+    public void Iniciar()
+    {
+        thread = new Thread(Laco, 256 * 1024);
+        thread.IsBackground = true;
+        thread.Priority = ThreadPriority.Highest;   // so copia memoria: nunca deixa o som picotar
+        thread.Name = "musica";
+        thread.Start();
+    }
+
+    public void Parar()
+    {
+        parar = true;
+        try { if (ff != null && !ff.HasExited) ff.Kill(); } catch { }
+        if (thread != null && thread != Thread.CurrentThread) thread.Join(2000);
+    }
+
+    void AplicarVolume(byte[] b)
+    {
+        int v = Volume;
+        if (v >= 100) return;
+        int g = v * v * 65536 / 10000;   // curva: o meio da barra soa como metade
+        for (int i = 0; i + 1 < b.Length; i += 2)
+        {
+            int s = (short)(b[i] | (b[i + 1] << 8));
+            s = (s * g) >> 16;
+            b[i] = (byte)s;
+            b[i + 1] = (byte)(s >> 8);
+        }
+    }
+
+    void Laco()
+    {
+        IntPtr wo = IntPtr.Zero;
+        IntPtr[] hdrs = new IntPtr[Buffers], dados = new IntPtr[Buffers];
+        int tamHdr = Marshal.SizeOf(typeof(CabecalhoOnda));
+        int offFlags = Marshal.OffsetOf(typeof(CabecalhoOnda), "dwFlags").ToInt32();
+        int offTam = Marshal.OffsetOf(typeof(CabecalhoOnda), "dwBufferLength").ToInt32();
+        System.Collections.Concurrent.BlockingCollection<byte[]> fila = new System.Collections.Concurrent.BlockingCollection<byte[]>(Reserva);
+        AutoResetEvent evento = new AutoResetEvent(false);
+        string falha = null;
+        bool chegouAoFim = false;
+        long recebidos = 0;
+        StringBuilder err = new StringBuilder();
+        try
+        {
+            if (Ffmpeg.Caminho == null) throw new Exception("o ffmpeg não foi encontrado (baixe pela galeria, Alt+Z)");
+            ff = new Process();
+            ff.StartInfo = Ffmpeg.Info("-hide_banner -nostdin -nostats -ss " + inicio.ToString("0.###", CultureInfo.InvariantCulture) +
+                " -i " + Ffmpeg.Aspas(arquivo) + " -vn -map 0:a:0 -ac 2 -ar " + Taxa + " -f s16le pipe:1", null);
+            ff.StartInfo.RedirectStandardOutput = true;
+            ff.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                if (DuracaoMs == 0)
+                {
+                    int i = e.Data.IndexOf("Duration: ");
+                    TimeSpan t;
+                    if (i >= 0 && e.Data.Length >= i + 21 && TimeSpan.TryParse(e.Data.Substring(i + 10, 11), CultureInfo.InvariantCulture, out t))
+                        DuracaoMs = (int)t.TotalMilliseconds;
+                }
+                lock (err) if (err.Length < 4000) err.AppendLine(e.Data);
+            };
+            ff.Start();
+            Trabalho.Prender(ff);
+            // Decodificar e leve (menos de 1% de um nucleo): acima do normal, para
+            // nao engasgar com o BlueStacks em prioridade alta no modo jogo
+            try { ff.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
+            ff.BeginErrorReadLine();
+            Stream saida = ff.StandardOutput.BaseStream;
+
+            Thread leitor = new Thread(delegate()
+            {
+                try
+                {
+                    while (!parar)
+                    {
+                        byte[] b = new byte[Pedaco];
+                        int n = 0, r;
+                        while (n < b.Length && (r = saida.Read(b, n, b.Length - n)) > 0) n += r;
+                        n -= n % 4;
+                        if (n <= 0) break;
+                        if (n < b.Length) Array.Resize(ref b, n);
+                        Interlocked.Add(ref recebidos, n);
+                        while (!parar && !fila.TryAdd(b, 100)) { }
+                        if (n < Pedaco) break;
+                    }
+                }
+                catch { }
+                finally { fila.CompleteAdding(); }
+            }, 128 * 1024);
+            leitor.IsBackground = true;
+            leitor.Priority = ThreadPriority.AboveNormal;
+            leitor.Start();
+
+            FormatoOnda fmt = new FormatoOnda();
+            fmt.wFormatTag = 1; fmt.nChannels = 2; fmt.nSamplesPerSec = Taxa; fmt.nAvgBytesPerSec = PorSegundo;
+            fmt.nBlockAlign = 4; fmt.wBitsPerSample = 16;
+            int mm = waveOutOpen(out wo, 0xFFFFFFFF, ref fmt, evento.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, 0x50000);   // CALLBACK_EVENT
+            if (mm != 0) { wo = IntPtr.Zero; throw new Exception("a saída de som não abriu (erro " + mm + ")"); }
+            for (int i = 0; i < Buffers; i++)
+            {
+                dados[i] = Marshal.AllocHGlobal(Pedaco);
+                hdrs[i] = Marshal.AllocHGlobal(tamHdr);
+                CabecalhoOnda h = new CabecalhoOnda();
+                h.lpData = dados[i];
+                h.dwBufferLength = Pedaco;
+                Marshal.StructureToPtr(h, hdrs[i], false);
+                waveOutPrepareHeader(wo, hdrs[i], tamHdr);
+            }
+
+            bool pausadoAplicado = false, semDados = false;
+            if (Pausado) { waveOutPause(wo); pausadoAplicado = true; }
+            while (!parar)
+            {
+                bool pausar = Pausado;
+                if (pausar != pausadoAplicado)
+                {
+                    if (pausar) waveOutPause(wo); else waveOutRestart(wo);
+                    pausadoAplicado = pausar;
+                }
+                bool algumNaFila = false;
+                for (int i = 0; i < Buffers; i++)
+                {
+                    if ((Marshal.ReadInt32(hdrs[i], offFlags) & 0x10) != 0) { algumNaFila = true; continue; }   // WHDR_INQUEUE
+                    if (semDados) continue;
+                    byte[] b;
+                    if (!fila.TryTake(out b)) { if (fila.IsCompleted) semDados = true; continue; }
+                    AplicarVolume(b);
+                    Marshal.Copy(b, 0, dados[i], b.Length);
+                    Marshal.WriteInt32(hdrs[i], offTam, b.Length);
+                    mm = waveOutWrite(wo, hdrs[i], tamHdr);
+                    if (mm != 0) throw new Exception("a saída de som parou (erro " + mm + ")");
+                    algumNaFila = true;
+                }
+                TempoMm t = new TempoMm();
+                t.wType = 4;   // TIME_BYTES
+                if (waveOutGetPosition(wo, ref t, Marshal.SizeOf(typeof(TempoMm))) == 0 && t.wType == 4)
+                    tocadosMs = (int)((uint)t.u / (PorSegundo / 1000));
+                if (semDados && !algumNaFila) { chegouAoFim = true; break; }
+                evento.WaitOne(20);
+            }
+        }
+        catch (Exception ex) { falha = ex.Message; }
+        finally
+        {
+            if (wo != IntPtr.Zero)
+            {
+                waveOutReset(wo);
+                for (int i = 0; i < Buffers; i++) if (hdrs[i] != IntPtr.Zero) waveOutUnprepareHeader(wo, hdrs[i], tamHdr);
+                waveOutClose(wo);
+            }
+            for (int i = 0; i < Buffers; i++)
+            {
+                if (hdrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(hdrs[i]);
+                if (dados[i] != IntPtr.Zero) Marshal.FreeHGlobal(dados[i]);
+            }
+            try { if (ff != null && !ff.HasExited) ff.Kill(); } catch { }
+            try { if (ff != null) ff.WaitForExit(1000); } catch { }
+            evento.Close();
+        }
+        lock (err) ErroFfmpeg = Ffmpeg.Resumo(err.ToString()) ?? "";
+        if (parar) return;
+        // O ffmpeg nao leu nada: arquivo estragado (o Musica apaga e baixa de novo)
+        if (falha == null && Interlocked.Read(ref recebidos) == 0 && inicio < 1)
+            falha = "o arquivo de áudio não abriu" + (ErroFfmpeg.Length > 0 ? " (" + ErroFfmpeg + ")" : "");
+        try
+        {
+            if (falha != null) { if (Falhou != null) Falhou(falha); }
+            else if (chegouAoFim && Terminou != null) Terminou();
+        }
+        catch { }
+    }
+}
+
+// Lido pelo gancho do teclado (outra thread): as teclas de midia vem para o
+// player enquanto ele toca e ate 15 minutos depois de pausar. Fora disso,
+// elas continuam indo para o Chrome e os outros programas.
+static class TeclasMidia
+{
+    public static volatile bool Usado, Tocando;
+    public static int PausouEm;
+
+    public static bool Pegar()
+    {
+        if (!Usado) return false;
+        if (Tocando) return true;
+        return unchecked(Environment.TickCount - Thread.VolatileRead(ref PausouEm)) < 15 * 60 * 1000;
+    }
+}
+
+// Fila, favoritas e o que esta tocando. Os metodos publicos sao chamados na
+// thread da janela; downloads e buscas rodam em fundo e voltam por NaJanela.
+static class Musica
+{
+    public static string Pasta = Path.Combine(ConfigClipe.Local, "musica");
+    public static string PastaDados = Config.PastaDados;
+    public const long LimiteCache = 400L * 1024 * 1024;   // ~80 musicas
+    const int MaxTocadas = 30;                            // a fila guarda as 30 ultimas tocadas
+
+    public static readonly List<Faixa> Fila = new List<Faixa>();
+    public static readonly List<Faixa> Favoritas = new List<Faixa>();
+    public static int Indice = -1;
+    public static int Volume = 70;
+    public static bool Continuar = true;   // fila acabou: segue com musicas parecidas
+    public static string Status = "";
+    public static bool Carregando, BuscandoMix;
+    public static DateTime VerificadoYtDlp = DateTime.MinValue;
+    public static event Action Mudou;          // thread da janela
+    public static event Action<Faixa> Comecou;  // a faixa comecou a tocar
+
+    static Reproducao rep;
+    static double posicaoGuardada;
+    static int geracao, falhasSeguidas;
+    static SynchronizationContext ui;
+    static volatile string idAtual = "", idProxima = "";
+    static readonly Dictionary<string, ManualResetEvent> baixando = new Dictionary<string, ManualResetEvent>();
+    static System.Windows.Forms.Timer pular;
+
+    public static string PastaCache { get { return Path.Combine(Pasta, "cache"); } }
+    static string ArqEstado { get { return Path.Combine(PastaDados, "musica.ini"); } }
+    static string ArqFila { get { return Path.Combine(PastaDados, "musica-fila.txt"); } }
+    static string ArqFavoritas { get { return Path.Combine(PastaDados, "musica-favoritas.txt"); } }
+
+    public static Faixa Atual { get { return Indice >= 0 && Indice < Fila.Count ? Fila[Indice] : null; } }
+    static Faixa Proxima_ { get { return Indice >= 0 && Indice + 1 < Fila.Count ? Fila[Indice + 1] : null; } }
+    public static bool Tocando { get { return rep != null && !rep.Pausado; } }
+    public static bool Aberta { get { return rep != null; } }
+    public static double Posicao { get { return rep != null ? rep.Posicao : posicaoGuardada; } }
+    public static double Duracao
+    {
+        get
+        {
+            if (rep != null && rep.DuracaoMs > 0) return rep.DuracaoMs / 1000.0;
+            Faixa f = Atual;
+            return f != null ? f.Segundos : 0;
+        }
+    }
+
+    public static void Iniciar(SynchronizationContext c)
+    {
+        ui = c;
+        Carregar();
+    }
+
+    static void NaJanela(SendOrPostCallback f) { if (ui != null) try { ui.Post(f, null); } catch { } }
+
+    static void Avisar()
+    {
+        Faixa a = Atual, p = Proxima_;
+        idAtual = a != null ? a.Id : "";
+        idProxima = p != null ? p.Id : "";
+        bool tocava = TeclasMidia.Tocando;
+        TeclasMidia.Tocando = Tocando || Carregando;
+        if (tocava && !TeclasMidia.Tocando) Thread.VolatileWrite(ref TeclasMidia.PausouEm, Environment.TickCount);
+        if (Mudou != null) try { Mudou(); } catch (Exception ex) { App.Log("musica (tela): " + ex); }
+    }
+
+    // ---- Tocar ----
+    public static void Tocar(int i) { Tocar(i, 0); }
+
+    static void Tocar(int i, double desde)
+    {
+        if (i < 0 || i >= Fila.Count) return;
+        PararSom();
+        if (pular != null) pular.Stop();
+        TeclasMidia.Usado = true;
+        Indice = i;
+        posicaoGuardada = desde;
+        int g = ++geracao;
+        Faixa f = Fila[i];
+        Carregando = true;
+        Status = "";
+        Avisar();
+        SalvarFila();
+        Thread t = new Thread(delegate()
+        {
+            string erro = null, arq = null;
+            try { arq = Obter(f, delegate { return Thread.VolatileRead(ref geracao) != g; }, out erro); }
+            catch (Exception ex) { erro = ex.Message; }
+            NaJanela(delegate
+            {
+                if (g != geracao) return;
+                Carregando = false;
+                if (arq == null)
+                {
+                    Status = "Não deu para tocar “" + f.Titulo + "”: " + erro;
+                    App.Log("musica: " + Status);
+                    Avisar();
+                    if (++falhasSeguidas < 3 && Indice + 1 < Fila.Count) PularDepois(g);
+                    return;
+                }
+                falhasSeguidas = 0;
+                Comecar(arq, desde, false);
+                Avisar();
+                if (Comecou != null) try { Comecou(f); } catch { }
+                PrepararProxima();
+            });
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // Musica que nao toca: espera 1,5 s (para dar tempo de ler o erro) e vai para a proxima
+    static void PularDepois(int g)
+    {
+        if (pular == null)
+        {
+            pular = new System.Windows.Forms.Timer();
+            pular.Interval = 1500;
+        }
+        pular.Stop();
+        pular.Tag = g;
+        pular.Tick -= PularTick;
+        pular.Tick += PularTick;
+        pular.Start();
+    }
+
+    static void PularTick(object s, EventArgs e)
+    {
+        pular.Stop();
+        if ((int)pular.Tag == geracao) Proxima();
+    }
+
+    static void Comecar(string arq, double desde, bool pausado)
+    {
+        Reproducao r = new Reproducao(arq, desde, Volume, pausado);
+        r.Terminou += delegate
+        {
+            NaJanela(delegate
+            {
+                if (rep != r) return;
+                rep = null;
+                posicaoGuardada = 0;
+                Proxima();
+            });
+        };
+        r.Falhou += delegate(string erro)
+        {
+            NaJanela(delegate
+            {
+                if (rep != r) return;
+                rep = null;
+                Status = "Erro ao tocar: " + erro;
+                App.Log("musica: " + Status);
+                if (erro.StartsWith("o arquivo de áudio não abriu")) try { File.Delete(arq); } catch { }
+                Avisar();
+            });
+        };
+        rep = r;
+        r.Iniciar();
+    }
+
+    // Fecha o som em fundo: o waveOut leva alguns ms e a janela nao espera
+    static void PararSom()
+    {
+        Reproducao r = rep;
+        if (r == null) return;
+        posicaoGuardada = r.Posicao;
+        rep = null;
+        ThreadPool.QueueUserWorkItem(delegate { r.Parar(); });
+    }
+
+    // Baixa (ou acha no cache). Dois pedidos da mesma musica viram um download so.
+    static string Obter(Faixa f, Func<bool> cancelar, out string erro)
+    {
+        erro = null;
+        while (true)
+        {
+            string pronto = YtDlp.NoCache(PastaCache, f.Id);
+            if (pronto != null) return pronto;
+            ManualResetEvent ev;
+            bool meu = false;
+            lock (baixando)
+            {
+                if (!baixando.TryGetValue(f.Id, out ev)) { ev = new ManualResetEvent(false); baixando[f.Id] = ev; meu = true; }
+            }
+            if (meu)
+            {
+                try { return YtDlp.BaixarAudio(f, PastaCache, cancelar, out erro); }
+                finally
+                {
+                    lock (baixando) baixando.Remove(f.Id);
+                    ev.Set();
+                    LimparCache();
+                }
+            }
+            while (!ev.WaitOne(150)) if (cancelar()) { erro = "cancelado"; return null; }
+            if (cancelar()) { erro = "cancelado"; return null; }
+            // o outro download terminou: confere o cache de novo (e baixa se ele falhou)
+        }
+    }
+
+    // Deixa a proxima musica baixada: a troca de faixa fica instantanea
+    static void PrepararProxima()
+    {
+        if (Continuar && Indice >= 0 && Indice >= Fila.Count - 2) BuscarMix(false);
+        Faixa p = Proxima_;
+        if (p == null) return;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string e;
+            try { Obter(p, delegate { return p.Id != idAtual && p.Id != idProxima; }, out e); } catch { }
+        });
+    }
+
+    static void BuscarMix(bool tocarDepois)
+    {
+        Faixa base0 = Atual ?? (Fila.Count > 0 ? Fila[Fila.Count - 1] : null);
+        if (base0 == null || BuscandoMix) return;
+        BuscandoMix = true;
+        int g = geracao;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<Faixa> mix = null;
+            string erro = null;
+            try { mix = YtMusica.Mix(base0.Id); } catch (Exception ex) { erro = ex.Message; }
+            NaJanela(delegate
+            {
+                BuscandoMix = false;
+                if (mix == null)
+                {
+                    Status = "Não deu para buscar músicas parecidas: " + erro;
+                    Avisar();
+                    return;
+                }
+                HashSet<string> ja = new HashSet<string>();
+                foreach (Faixa f in Fila) ja.Add(f.Id);
+                Faixa primeira = null;
+                foreach (Faixa f in mix)
+                    if (ja.Add(f.Id)) { Fila.Add(f); if (primeira == null) primeira = f; }
+                AparaFila();
+                SalvarFila();
+                if (Status.StartsWith("Buscando")) Status = "";
+                Avisar();
+                if (primeira == null) return;
+                if (tocarDepois && g == geracao) Tocar(Fila.IndexOf(primeira));
+                else if (rep != null && Proxima_ != null) PrepararProxima();
+            });
+        });
+    }
+
+    static void AparaFila()
+    {
+        while (Indice > MaxTocadas) { Fila.RemoveAt(0); Indice--; }
+    }
+
+    // ---- Controles ----
+    public static void PausarOuContinuar()
+    {
+        if (rep != null) { rep.Pausado = !rep.Pausado; Avisar(); return; }
+        if (Carregando) return;
+        if (Atual != null) Tocar(Indice, posicaoGuardada);
+        else if (Fila.Count > 0) Tocar(0);
+    }
+
+    public static void Proxima()
+    {
+        if (Indice + 1 < Fila.Count) { Tocar(Indice + 1); return; }
+        if (Continuar && Atual != null)
+        {
+            PararSom();
+            posicaoGuardada = 0;
+            Status = "Buscando músicas parecidas…";
+            BuscarMix(true);
+            Avisar();
+            return;
+        }
+        PararSom();
+        posicaoGuardada = 0;
+        Avisar();
+    }
+
+    public static void Anterior()
+    {
+        if (Posicao > 4 || Indice <= 0) Ir(0);
+        else Tocar(Indice - 1);
+    }
+
+    public static void Ir(double s)
+    {
+        s = Math.Max(0, s);
+        double d = Duracao;
+        if (d > 2 && s > d - 1) s = d - 1;
+        if (rep == null)
+        {
+            posicaoGuardada = s;
+            if (!Carregando && Atual != null && s == 0) { Avisar(); return; }
+            Avisar();
+            return;
+        }
+        bool pausado = rep.Pausado;
+        string arq = rep.Arquivo;
+        int durMs = rep.DuracaoMs;
+        PararSom();
+        Comecar(arq, s, pausado);
+        if (durMs > 0) rep.DuracaoMs = durMs;
+        Avisar();
+    }
+
+    public static void DefinirVolume(int v)
+    {
+        Volume = Math.Max(0, Math.Min(100, v));
+        if (rep != null) rep.Volume = Volume;
+    }
+
+    public static void AlternarContinuar()
+    {
+        Continuar = !Continuar;
+        SalvarEstado();
+        if (Continuar && rep != null) PrepararProxima();
+        Avisar();
+    }
+
+    // ---- Fila ----
+    // Clicar numa musica da busca: ela toca e o mix dela vem depois (como uma radio)
+    public static void TocarAgora(Faixa f)
+    {
+        Fila.Clear();
+        Fila.Add(f.Copia());
+        Tocar(0);
+    }
+
+    public static void TocarLista(List<Faixa> lista, int i)
+    {
+        if (i < 0 || i >= lista.Count) return;
+        Fila.Clear();
+        foreach (Faixa f in lista) Fila.Add(f.Copia());
+        Tocar(i);
+    }
+
+    public static void TocarEmSeguida(Faixa f)
+    {
+        if (Atual == null) { TocarAgora(f); return; }
+        Fila.Insert(Indice + 1, f.Copia());
+        SalvarFila();
+        Avisar();
+        if (rep != null) PrepararProxima();
+    }
+
+    public static void Adicionar(Faixa f)
+    {
+        if (Atual == null && Fila.Count == 0) { TocarAgora(f); return; }
+        Fila.Add(f.Copia());
+        SalvarFila();
+        Avisar();
+        if (rep != null && Indice == Fila.Count - 2) PrepararProxima();
+    }
+
+    public static void Remover(int i)
+    {
+        if (i < 0 || i >= Fila.Count) return;
+        if (i < Indice) { Fila.RemoveAt(i); Indice--; }
+        else if (i > Indice) Fila.RemoveAt(i);
+        else
+        {
+            bool tocava = Tocando || Carregando;   // pausada: a proxima fica esperando o play
+            PararSom();
+            geracao++;
+            Carregando = false;
+            Fila.RemoveAt(i);
+            posicaoGuardada = 0;
+            if (i >= Fila.Count) Indice = Fila.Count - 1;
+            if (tocava && i < Fila.Count) { Tocar(i); return; }
+        }
+        SalvarFila();
+        Avisar();
+    }
+
+    public static void LimparFila()
+    {
+        PararSom();
+        geracao++;
+        Carregando = false;
+        Fila.Clear();
+        Indice = -1;
+        posicaoGuardada = 0;
+        Status = "";
+        TeclasMidia.Usado = false;
+        SalvarFila();
+        Avisar();
+    }
+
+    // ---- Favoritas ----
+    public static bool EhFavorita(string id)
+    {
+        foreach (Faixa f in Favoritas) if (f.Id == id) return true;
+        return false;
+    }
+
+    public static void AlternarFavorita(Faixa f)
+    {
+        if (f == null) return;
+        int i = Favoritas.FindIndex(x => x.Id == f.Id);
+        if (i >= 0) Favoritas.RemoveAt(i);
+        else Favoritas.Insert(0, f.Copia());
+        Gravar(ArqFavoritas, Favoritas);
+        Avisar();
+    }
+
+    // ---- Disco ----
+    static void Gravar(string arq, List<Faixa> l)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(arq));
+            StringBuilder sb = new StringBuilder();
+            foreach (Faixa f in l) sb.AppendLine(f.Linha());
+            File.WriteAllText(arq + ".tmp", sb.ToString(), Encoding.UTF8);
+            if (File.Exists(arq)) File.Delete(arq);
+            File.Move(arq + ".tmp", arq);
+        }
+        catch (Exception ex) { App.Log("Erro ao gravar " + Path.GetFileName(arq) + ": " + ex.Message); }
+    }
+
+    static void Ler(string arq, List<Faixa> l)
+    {
+        l.Clear();
+        try
+        {
+            if (!File.Exists(arq)) return;
+            foreach (string linha in File.ReadAllLines(arq, Encoding.UTF8))
+            {
+                Faixa f = Faixa.DaLinha(linha);
+                if (f != null) l.Add(f);
+            }
+        }
+        catch (Exception ex) { App.Log("Erro ao ler " + Path.GetFileName(arq) + ": " + ex.Message); }
+    }
+
+    static void SalvarFila()
+    {
+        Gravar(ArqFila, Fila);
+        SalvarEstado();
+    }
+
+    public static void SalvarEstado()
+    {
+        try
+        {
+            Directory.CreateDirectory(PastaDados);
+            File.WriteAllText(ArqEstado,
+                "Volume=" + Volume + "\r\nContinuar=" + (Continuar ? "1" : "0") + "\r\nIndice=" + Indice +
+                "\r\nPosicao=" + ((int)Posicao) + "\r\nYtDlpVerificado=" + VerificadoYtDlp.ToString("yyyyMMddHHmm") + "\r\n");
+        }
+        catch (Exception ex) { App.Log("Erro ao salvar musica.ini: " + ex.Message); }
+    }
+
+    static void Carregar()
+    {
+        Ler(ArqFila, Fila);
+        Ler(ArqFavoritas, Favoritas);
+        try
+        {
+            if (!File.Exists(ArqEstado)) return;
+            foreach (string l in File.ReadAllLines(ArqEstado))
+            {
+                int igual = l.IndexOf('=');
+                if (igual <= 0) continue;
+                string k = l.Substring(0, igual).Trim(), v = l.Substring(igual + 1).Trim();
+                int n;
+                if (k == "Volume" && int.TryParse(v, out n)) Volume = Math.Max(0, Math.Min(100, n));
+                else if (k == "Continuar") Continuar = v == "1";
+                else if (k == "Indice" && int.TryParse(v, out n)) Indice = n;
+                else if (k == "Posicao" && int.TryParse(v, out n)) posicaoGuardada = Math.Max(0, n);
+                else if (k == "YtDlpVerificado")
+                {
+                    DateTime d;
+                    if (DateTime.TryParseExact(v, "yyyyMMddHHmm", CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) VerificadoYtDlp = d;
+                }
+            }
+        }
+        catch (Exception ex) { App.Log("Erro ao ler musica.ini: " + ex.Message); }
+        if (Indice >= Fila.Count) Indice = Fila.Count - 1;
+        if (Indice < 0 && Fila.Count > 0) Indice = 0;
+        if (Atual == null) posicaoGuardada = 0;
+    }
+
+    // Programa fechando: lembra onde parou
+    public static void Encerrar()
+    {
+        if (rep != null) posicaoGuardada = rep.Posicao;
+        SalvarEstado();
+        Reproducao r = rep;
+        rep = null;
+        if (r != null) r.Parar();
+    }
+
+    static void LimparCache()
+    {
+        try
+        {
+            DirectoryInfo d = new DirectoryInfo(PastaCache);
+            if (!d.Exists) return;
+            FileInfo[] fs = d.GetFiles();
+            long total = 0;
+            foreach (FileInfo f in fs) total += f.Length;
+            Array.Sort(fs, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            foreach (FileInfo f in fs)
+            {
+                string ext = f.Extension.ToLowerInvariant();
+                bool parte = ext == ".part" || ext == ".ytdl";
+                string id = parte ? Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(f.Name)) : Path.GetFileNameWithoutExtension(f.Name);
+                bool emUso = id == idAtual || id == idProxima;
+                lock (baixando) if (baixando.ContainsKey(id)) emUso = true;
+                if (emUso) continue;
+                if (parte) { if ((DateTime.UtcNow - f.LastWriteTimeUtc).TotalMinutes > 10) try { long l = f.Length; f.Delete(); total -= l; } catch { } continue; }
+                if (total <= LimiteCache) continue;
+                try { long l = f.Length; f.Delete(); total -= l; } catch { }
+            }
+        }
+        catch { }
+    }
+}
+
+// Capas das musicas: baixadas na hora, so na memoria (cerca de 30 KB cada)
+static class Capas
+{
+    const int Lado = 96;
+    static readonly Dictionary<string, Bitmap> prontas = new Dictionary<string, Bitmap>();
+    static readonly HashSet<string> pedidas = new HashSet<string>();
+    static readonly Semaphore vagas = new Semaphore(4, 4);
+
+    public static Bitmap Pegar(string url, Control alvo)
+    {
+        if (string.IsNullOrEmpty(url) || !url.StartsWith("https://")) return null;
+        lock (prontas)
+        {
+            Bitmap b;
+            if (prontas.TryGetValue(url, out b)) return b;
+            if (!pedidas.Add(url)) return null;
+        }
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Bitmap b = null;
+            vagas.WaitOne();
+            try { b = Baixar(url); } catch { } finally { vagas.Release(); }
+            if (b == null) return;
+            lock (prontas) prontas[url] = b;
+            try
+            {
+                if (alvo != null && alvo.IsHandleCreated && !alvo.IsDisposed)
+                    alvo.BeginInvoke((MethodInvoker)delegate { if (!alvo.IsDisposed) alvo.Invalidate(); });
+            }
+            catch { }
+        });
+        return null;
+    }
+
+    static Bitmap Baixar(string url)
+    {
+        System.Net.HttpWebRequest r = Rede.Pedido(url);
+        r.Timeout = 10000;
+        using (System.Net.WebResponse resp = r.GetResponse())
+        using (Stream s = resp.GetResponseStream())
+        using (MemoryStream ms = new MemoryStream())
+        {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = s.Read(buf, 0, buf.Length)) > 0) { ms.Write(buf, 0, n); if (ms.Length > 3 * 1024 * 1024) return null; }
+            ms.Position = 0;
+            using (Image img = Image.FromStream(ms))
+            {
+                int lado = Math.Min(img.Width, img.Height);   // corta no meio (as capas de video sao 16:9)
+                Bitmap b = new Bitmap(Lado, Lado, PixelFormat.Format32bppPArgb);
+                using (Graphics g = Graphics.FromImage(b))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(img, new Rectangle(0, 0, Lado, Lado),
+                        new Rectangle((img.Width - lado) / 2, (img.Height - lado) / 2, lado, lado), GraphicsUnit.Pixel);
+                }
+                return b;
+            }
+        }
+    }
+
+    public static void Limpar()
+    {
+        lock (prontas)
+        {
+            foreach (Bitmap b in prontas.Values) b.Dispose();
+            prontas.Clear();
+            pedidas.Clear();
+        }
+    }
+}
+
+// Lista de musicas desenhada (resultados, fila e favoritas)
+class ListaFaixas : ListBox
+{
+    public List<Faixa> Faixas = new List<Faixa>();
+    public int Destaque = -1;   // a que esta tocando
+
+    public ListaFaixas()
+    {
+        DrawMode = DrawMode.OwnerDrawFixed;
+        ItemHeight = 56;
+        IntegralHeight = false;
+        BorderStyle = BorderStyle.None;
+        Dock = DockStyle.Fill;
+        BackColor = Tema.Fundo;
+        ForeColor = Tema.Texto;
+    }
+
+    // Recarrega sem perder a rolagem nem a selecao
+    public void Definir(List<Faixa> l, int destaque)
+    {
+        bool igual = l.Count == Faixas.Count;
+        for (int i = 0; igual && i < l.Count; i++) if (l[i].Id != Faixas[i].Id) igual = false;
+        Faixas = new List<Faixa>(l);
+        Destaque = destaque;
+        if (igual && Items.Count == l.Count) { Invalidate(); return; }
+        int topo = TopIndex, sel = SelectedIndex;
+        BeginUpdate();
+        Items.Clear();
+        object[] v = new object[l.Count];
+        for (int i = 0; i < v.Length; i++) v[i] = "";
+        Items.AddRange(v);
+        if (l.Count > 0)
+        {
+            if (sel >= 0 && sel < l.Count) SelectedIndex = sel;
+            TopIndex = Math.Min(topo, l.Count - 1);
+        }
+        EndUpdate();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Nativo.TemaEscuro(Handle);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Right)
+        {
+            int i = IndexFromPoint(e.Location);
+            if (i >= 0) SelectedIndex = i;
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= Faixas.Count) return;
+        Faixa f = Faixas[e.Index];
+        Graphics g = e.Graphics;
+        Rectangle r = e.Bounds;
+        bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        bool toca = e.Index == Destaque;
+        g.FillRectangle(Tema.Pincel(sel ? Tema.Selecao : Tema.Fundo), r);
+        if (toca) g.FillRectangle(Tema.Pincel(Tema.Destaque), r.X, r.Y + 12, 3, r.Height - 24);
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle caixa = new Rectangle(r.X + 14, r.Y + 8, 40, 40);
+        using (GraphicsPath forma = Tema.Arredondado(caixa, 6))
+        {
+            g.FillPath(Tema.Pincel(Tema.Campo), forma);
+            Bitmap b = Capas.Pegar(f.Capa, this);
+            if (b != null)
+            {
+                g.SetClip(forma);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(b, caixa);
+                g.ResetClip();
+            }
+            else TextRenderer.DrawText(g, "", JanelaMusica.Glifo, caixa, Tema.Suave, Tema.Centro);
+        }
+
+        int x = caixa.Right + 12;
+        int direita = Musica.EhFavorita(f.Id) ? 34 : 12;
+        int largura = r.Right - x - direita;
+        TextRenderer.DrawText(g, f.Titulo, toca ? Tema.Negrito : Tema.Normal, new Rectangle(x, r.Y + 8, largura, 22),
+            toca ? Color.FromArgb(196, 170, 255) : Tema.Texto, Tema.Linha);
+        TextRenderer.DrawText(g, f.Info, Tema.Pequena, new Rectangle(x, r.Y + 30, largura, 18), Tema.Suave, Tema.Linha);
+        if (direita > 12)
+            TextRenderer.DrawText(g, "", JanelaMusica.GlifoPequeno, new Rectangle(r.Right - 32, r.Y, 22, r.Height), Tema.Destaque, Tema.Centro);
+    }
+}
+
+// Capa grande da musica tocando
+class CapaGrande : Control
+{
+    public string Url;
+
+    public CapaGrande()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Parent != null ? Parent.BackColor : Tema.Painel);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (GraphicsPath p = Tema.Arredondado(r, 8))
+        {
+            g.FillPath(Tema.Pincel(Tema.Campo), p);
+            Bitmap b = Capas.Pegar(Url, this);
+            if (b != null)
+            {
+                g.SetClip(p);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(b, r);
+                g.ResetClip();
+            }
+            else TextRenderer.DrawText(g, "", JanelaMusica.GlifoGrande, r, Tema.Suave, Tema.Centro);
+        }
+    }
+}
+
+// Janela do player (Ctrl + Alt + M). Fechar a janela NAO para a musica.
+class JanelaMusica : Form
+{
+    public static JanelaMusica Atual;
+    public static readonly Font Glifo = new Font("Segoe MDL2 Assets", 13f);
+    public static readonly Font GlifoPequeno = new Font("Segoe MDL2 Assets", 10f);
+    public static readonly Font GlifoGrande = new Font("Segoe MDL2 Assets", 22f);
+    const string GAnterior = "", GProxima = "", GTocar = "", GPausar = "",
+                 GCoracao = "", GCoracaoCheio = "", GVolume = "", GMudo = "", GContinuar = "";
+    public const int AbaResultados = 0, AbaFila = 1, AbaFavoritas = 2;
+
+    readonly ToolTip dicas = new ToolTip();
+    readonly TextBox busca;
+    readonly Label status, vazio, titulo, info, tempo, total;
+    readonly Label bTocar, bAnterior, bProxima, bFavorita, bContinuar, bVolume;
+    readonly BotaoAba[] abas;
+    readonly ListaFaixas lista;
+    readonly CapaGrande capa;
+    readonly Deslizador progresso, volume;
+    readonly Timer relogio;
+    readonly Icon icone;
+    int aba = AbaResultados;
+    List<Faixa> resultados = new List<Faixa>();
+    bool resultadosSaoLista;   // link de playlist colado: toca na ordem
+    int geracaoBusca, volumeAntesDoMudo = 70;
+    string textoStatus = "";
+    bool statusErro;
+
+    public int Aba { get { return aba; } }
+    public ListaFaixas Lista { get { return lista; } }
+    public string TextoStatus { get { return status.Text; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ClassStyle |= 0x20000;   // sombra
+            return cp;
+        }
+    }
+
+    public JanelaMusica()
+    {
+        Atual = this;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        Rectangle tela = Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
+        Size = new Size(500, Math.Min(740, tela.Height - 40));
+        Location = new Point(tela.X + (tela.Width - Width) / 2, tela.Y + (tela.Height - Height) / 2);
+        BackColor = Tema.Borda;
+        Padding = new Padding(1);
+        ShowInTaskbar = true;
+        Text = "Música " + Tema.Ponto.Trim() + " " + Config.Nome;
+        KeyPreview = true;
+        icone = Tema.CriarIcone(32);
+        Icon = icone;
+
+        Panel raiz = Painel(DockStyle.Fill, Tema.Fundo);
+
+        // ---- Cabecalho ----
+        Panel cab = Painel(DockStyle.Top, Tema.Fundo);
+        cab.Height = 46;
+        Label nome = Rotulo("♪  Música", Tema.Titulo, Tema.Texto, Tema.Fundo);
+        nome.Location = new Point(14, 0);
+        nome.Size = new Size(220, 46);
+        nome.TextAlign = ContentAlignment.MiddleLeft;
+        Label fechar = BotaoTopo("r");
+        fechar.MouseEnter += delegate { fechar.BackColor = Tema.Fechar; fechar.ForeColor = Color.White; };
+        fechar.MouseLeave += delegate { fechar.BackColor = Tema.Fundo; fechar.ForeColor = Tema.Suave; };
+        fechar.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Close(); };
+        dicas.SetToolTip(fechar, "Fechar (Esc). A música continua tocando.");
+        Label minimizar = BotaoTopo("0");
+        minimizar.MouseEnter += delegate { minimizar.BackColor = Tema.Campo; };
+        minimizar.MouseLeave += delegate { minimizar.BackColor = Tema.Fundo; };
+        minimizar.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) WindowState = FormWindowState.Minimized; };
+        dicas.SetToolTip(minimizar, "Minimizar");
+        MouseEventHandler arrastar = delegate(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Nativo.ReleaseCapture();
+            Nativo.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+        };
+        cab.MouseDown += arrastar;
+        nome.MouseDown += arrastar;
+        cab.Controls.AddRange(new Control[] { nome, minimizar, fechar });
+
+        // ---- Busca ----
+        Panel barraBusca = Painel(DockStyle.Top, Tema.Fundo);
+        barraBusca.Height = 48;
+        barraBusca.Padding = new Padding(14, 2, 14, 8);
+        Panel caixa = Painel(DockStyle.Fill, Tema.Campo);
+        caixa.Padding = new Padding(12, 9, 12, 0);
+        busca = new TextBox();
+        busca.BorderStyle = BorderStyle.None;
+        busca.Dock = DockStyle.Fill;
+        busca.BackColor = Tema.Campo;
+        busca.ForeColor = Tema.Texto;
+        busca.Font = Tema.Normal;
+        busca.HandleCreated += delegate
+        {
+            Nativo.SendMessageTexto(busca.Handle, 0x1501, new IntPtr(1), "Buscar música ou artista, ou colar um link do YouTube");   // EM_SETCUEBANNER
+        };
+        caixa.Controls.Add(busca);
+        barraBusca.Controls.Add(caixa);
+
+        status = Rotulo("", Tema.Pequena, Tema.Suave, Tema.Fundo);
+        status.Dock = DockStyle.Top;
+        status.Height = 22;
+        status.Padding = new Padding(16, 0, 12, 0);
+        status.TextAlign = ContentAlignment.MiddleLeft;
+        status.AutoEllipsis = true;
+        status.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) CliqueStatus(); };
+
+        // ---- Abas ----
+        Panel barraAbas = Painel(DockStyle.Top, Tema.Fundo);
+        barraAbas.Height = 42;
+        string[] nomes = { "Resultados", "Fila", "Favoritas" };
+        abas = new BotaoAba[nomes.Length];
+        int x = 6;
+        for (int i = 0; i < nomes.Length; i++)
+        {
+            BotaoAba a = new BotaoAba(nomes[i]);
+            a.Height = 42;
+            a.Location = new Point(x, 0);
+            x += a.Width;
+            int qual = i;
+            a.MouseDown += delegate { MostrarAba(qual); };
+            abas[i] = a;
+        }
+        barraAbas.Controls.AddRange(abas);
+
+        // ---- Lista ----
+        Panel meio = Painel(DockStyle.Fill, Tema.Fundo);
+        lista = new ListaFaixas();
+        lista.DoubleClick += delegate { if (lista.SelectedIndex >= 0) TocarItem(lista.SelectedIndex); };
+        lista.ContextMenuStrip = CoresMenu.NovoMenu();
+        lista.ContextMenuStrip.Opening += MenuDaLista;
+        vazio = Rotulo("", Tema.Normal, Tema.Suave, Tema.Fundo);
+        vazio.Dock = DockStyle.Fill;
+        vazio.TextAlign = ContentAlignment.MiddleCenter;
+        vazio.Padding = new Padding(30, 0, 30, 40);
+        meio.Controls.Add(lista);
+        meio.Controls.Add(vazio);
+
+        // ---- Player ----
+        Panel player = Painel(DockStyle.Bottom, Tema.Painel);
+        player.Height = 172;
+        int w = Width - 2;
+        capa = new CapaGrande();
+        capa.Bounds = new Rectangle(16, 16, 64, 64);
+        titulo = Rotulo("", Tema.Negrito, Tema.Texto, Tema.Painel);
+        titulo.Bounds = new Rectangle(92, 20, w - 92 - 60, 24);
+        titulo.AutoEllipsis = true;
+        info = Rotulo("", Tema.Pequena, Tema.Suave, Tema.Painel);
+        info.Bounds = new Rectangle(92, 46, w - 92 - 60, 20);
+        info.AutoEllipsis = true;
+        bFavorita = Botao(GCoracao, Glifo, "Favoritar", delegate { Musica.AlternarFavorita(Musica.Atual); });
+        bFavorita.Bounds = new Rectangle(w - 56, 26, 40, 40);
+
+        tempo = Rotulo("0:00", Tema.Pequena, Tema.Suave, Tema.Painel);
+        tempo.Bounds = new Rectangle(8, 94, 50, 24);
+        tempo.TextAlign = ContentAlignment.MiddleRight;
+        progresso = new Deslizador();
+        progresso.BackColor = Tema.Painel;
+        progresso.Bounds = new Rectangle(60, 91, w - 120, 30);
+        progresso.Mexeu += delegate { tempo.Text = Faixa.Tempo(progresso.Valor); };
+        progresso.Soltou += delegate { Musica.Ir(progresso.Valor); };
+        total = Rotulo("0:00", Tema.Pequena, Tema.Suave, Tema.Painel);
+        total.Bounds = new Rectangle(w - 58, 94, 50, 24);
+        total.TextAlign = ContentAlignment.MiddleLeft;
+
+        int meioX = w / 2;
+        bContinuar = Botao(GContinuar, GlifoPequeno, "", delegate { Musica.AlternarContinuar(); });
+        bContinuar.Bounds = new Rectangle(16, 128, 40, 36);
+        bAnterior = Botao(GAnterior, Glifo, "Anterior (Ctrl + Esquerda)", delegate { Musica.Anterior(); });
+        bAnterior.Bounds = new Rectangle(meioX - 84, 126, 44, 40);
+        bTocar = Botao(GTocar, GlifoGrande, "Tocar ou pausar (Espaço)", delegate { Musica.PausarOuContinuar(); });
+        bTocar.Bounds = new Rectangle(meioX - 28, 122, 56, 48);
+        bProxima = Botao(GProxima, Glifo, "Próxima (Ctrl + Direita)", delegate { Musica.Proxima(); });
+        bProxima.Bounds = new Rectangle(meioX + 40, 126, 44, 40);
+        bVolume = Botao(GVolume, GlifoPequeno, "Volume (clique para mudo)", delegate
+        {
+            if (Musica.Volume > 0) { volumeAntesDoMudo = Musica.Volume; Musica.DefinirVolume(0); }
+            else Musica.DefinirVolume(Math.Max(10, volumeAntesDoMudo));
+            volume.Valor = Musica.Volume;
+            AtualizarVolume();
+            Musica.SalvarEstado();
+        });
+        bVolume.Bounds = new Rectangle(w - 150, 128, 34, 36);
+        volume = new Deslizador();
+        volume.BackColor = Tema.Painel;
+        volume.Bounds = new Rectangle(w - 118, 131, 106, 30);
+        volume.Valor = Musica.Volume;
+        volume.Mexeu += delegate { Musica.DefinirVolume(volume.Valor); AtualizarVolume(); };
+        volume.Soltou += delegate { Musica.SalvarEstado(); };
+        MouseEventHandler roda = delegate(object s, MouseEventArgs e)
+        {
+            Musica.DefinirVolume(Musica.Volume + (e.Delta > 0 ? 5 : -5));
+            volume.Valor = Musica.Volume;
+            AtualizarVolume();
+            Musica.SalvarEstado();
+        };
+        volume.MouseWheel += roda;
+        bVolume.MouseWheel += roda;
+        player.Controls.AddRange(new Control[] { capa, titulo, info, bFavorita, tempo, progresso, total,
+                                                 bContinuar, bAnterior, bTocar, bProxima, bVolume, volume });
+
+        raiz.Controls.AddRange(new Control[] { meio, player, barraAbas, status, barraBusca, cab });
+        Controls.Add(raiz);
+
+        relogio = new Timer();
+        relogio.Interval = 333;
+        relogio.Tick += delegate { AtualizarTempo(); };
+        relogio.Start();
+
+        Musica.Mudou += Atualizar;
+        aba = Musica.Fila.Count > 0 ? AbaFila : AbaResultados;
+        MostrarAba(aba);
+        Atualizar();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        busca.Focus();
+    }
+
+    // ---- Montagem ----
+    static Panel Painel(DockStyle d, Color c)
+    {
+        Panel p = new Panel();
+        p.Dock = d;
+        p.BackColor = c;
+        return p;
+    }
+
+    static Label Rotulo(string t, Font f, Color cor, Color fundo)
+    {
+        Label l = new Label();
+        l.Text = t;
+        l.Font = f;
+        l.ForeColor = cor;
+        l.BackColor = fundo;
+        l.UseMnemonic = false;
+        return l;
+    }
+
+    static Label BotaoTopo(string simbolo)
+    {
+        Label l = Rotulo(simbolo, Tema.Simbolo, Tema.Suave, Tema.Fundo);
+        l.Dock = DockStyle.Right;
+        l.Width = 46;
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.Cursor = Cursors.Hand;
+        return l;
+    }
+
+    Label Botao(string glifo, Font f, string dica, EventHandler clique)
+    {
+        Label l = Rotulo(glifo, f, Tema.Texto, Tema.Painel);
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.Cursor = Cursors.Hand;
+        l.MouseEnter += delegate { l.BackColor = Tema.CampoSob; };
+        l.MouseLeave += delegate { l.BackColor = Tema.Painel; };
+        l.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) clique(l, EventArgs.Empty); };
+        if (dica.Length > 0) dicas.SetToolTip(l, dica);
+        return l;
+    }
+
+    // ---- Abas e lista ----
+    List<Faixa> ListaDaAba()
+    {
+        if (aba == AbaFila) return Musica.Fila;
+        if (aba == AbaFavoritas) return Musica.Favoritas;
+        return resultados;
+    }
+
+    public void MostrarAba(int i)
+    {
+        aba = i;
+        for (int k = 0; k < abas.Length; k++) abas[k].Ativa = k == i;
+        RecarregarLista();
+    }
+
+    void RecarregarLista()
+    {
+        List<Faixa> l = ListaDaAba();
+        int destaque = -1;
+        Faixa a = Musica.Atual;
+        if (aba == AbaFila) destaque = Musica.Indice;
+        else if (a != null) destaque = l.FindIndex(f => f.Id == a.Id);
+        lista.Definir(l, destaque);
+        string atalho = Config.Atalhos[Config.AbrirMusica].ToString();
+        if (l.Count == 0)
+        {
+            vazio.Text = aba == AbaFila ? "A fila está vazia.\n\nDê dois cliques numa música para tocar. Quando a fila acabar, o player segue com músicas parecidas."
+                       : aba == AbaFavoritas ? "Nenhuma favorita ainda.\n\nClique no coração da música que está tocando, ou com o botão direito numa música."
+                       : "Busque uma música, artista ou álbum lá em cima, ou cole um link do YouTube.\n\nEnter busca" + Tema.Ponto + "Espaço pausa" +
+                         Tema.Ponto + atalho + " abre e fecha\nAs teclas de mídia do teclado também funcionam.";
+            vazio.Visible = true;
+            lista.Visible = false;
+        }
+        else { vazio.Visible = false; lista.Visible = true; }
+        abas[AbaFila].Text = Musica.Fila.Count > 0 ? "Fila (" + Musica.Fila.Count + ")" : "Fila";
+        abas[AbaFila].Width = TextRenderer.MeasureText(abas[AbaFila].Text, Tema.Aba).Width + 28;
+        abas[AbaFavoritas].Left = abas[AbaFila].Right;
+    }
+
+    void TocarItem(int i)
+    {
+        List<Faixa> l = ListaDaAba();
+        if (i < 0 || i >= l.Count) return;
+        if (aba == AbaFila) Musica.Tocar(i);
+        else if (aba == AbaFavoritas) Musica.TocarLista(Musica.Favoritas, i);
+        else if (resultadosSaoLista) Musica.TocarLista(resultados, i);
+        else Musica.TocarAgora(resultados[i]);
+    }
+
+    void MenuDaLista(object sender, System.ComponentModel.CancelEventArgs e)
+    {
+        ContextMenuStrip m = (ContextMenuStrip)sender;
+        m.Items.Clear();
+        int i = lista.SelectedIndex;
+        List<Faixa> l = ListaDaAba();
+        if (i < 0 || i >= l.Count) { e.Cancel = true; return; }
+        Faixa f = l[i];
+        ToolStripMenuItem tocar = new ToolStripMenuItem("Tocar agora");
+        tocar.Font = Tema.Negrito;
+        tocar.Click += delegate { TocarItem(i); };
+        m.Items.Add(tocar);
+        if (aba != AbaFila)
+        {
+            m.Items.Add("Tocar em seguida", null, delegate { Musica.TocarEmSeguida(f); });
+            m.Items.Add("Adicionar à fila", null, delegate { Musica.Adicionar(f); });
+        }
+        m.Items.Add("Tocar o mix desta música", null, delegate { Musica.TocarAgora(f); });
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(Musica.EhFavorita(f.Id) ? "Tirar das favoritas" : "Favoritar", null, delegate { Musica.AlternarFavorita(f); });
+        m.Items.Add("Copiar link", null, delegate { try { Clipboard.SetText(f.Link); } catch { } });
+        if (aba == AbaFila)
+        {
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("Tirar da fila (Delete)", null, delegate { Musica.Remover(i); });
+            m.Items.Add("Limpar a fila", null, delegate { Musica.LimparFila(); });
+        }
+    }
+
+    // ---- Busca ----
+    void Buscar()
+    {
+        string q = busca.Text.Trim();
+        if (q.Length == 0) return;
+        int g = ++geracaoBusca;
+        textoStatus = "Buscando…";
+        statusErro = false;
+        MostrarStatus();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<Faixa> r = null;
+            string erro = null, v, li;
+            bool link = YtMusica.LerLink(q, out v, out li);
+            try
+            {
+                if (link) r = YtMusica.Proximas(v, li ?? (v != null ? "RDAMVM" + v : null));
+                else r = YtMusica.Buscar(q);
+            }
+            catch (Exception ex) { erro = ex.Message; App.Log("Busca de música: " + ex.Message); }
+            if (!link && (r == null || r.Count == 0) && YtDlp.Caminho != null)
+                try { r = YtDlp.Buscar(q); erro = null; } catch (Exception ex2) { if (erro == null) erro = ex2.Message; }
+            try
+            {
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (g != geracaoBusca || IsDisposed) return;
+                    resultados = r ?? new List<Faixa>();
+                    resultadosSaoLista = link && li != null;
+                    statusErro = r == null;
+                    textoStatus = r == null ? "A busca falhou: " + erro
+                                : r.Count == 0 ? "Nada encontrado para “" + q + "”"
+                                : r.Count + (link ? " músicas no link" : " músicas") + Tema.Ponto + "dois cliques tocam" + Tema.Ponto + "botão direito tem mais opções";
+                    MostrarAba(AbaResultados);
+                    lista.TopIndex = 0;
+                    MostrarStatus();
+                });
+            }
+            catch { }
+        });
+    }
+
+    // ---- Estado ----
+    void MostrarStatus()
+    {
+        string t;
+        bool erro = false, clicavel = false;
+        if (YtDlp.Progresso >= 0) t = "Instalando o yt-dlp… " + YtDlp.Progresso + "%";
+        else if (YtDlp.Caminho == null) { t = "Falta o yt-dlp, o programa que baixa o áudio. Clique aqui para instalar (24 MB, site oficial)."; erro = true; clicavel = true; }
+        else if (Musica.Status.Length > 0) { t = Musica.Status; erro = !Musica.Status.StartsWith("Buscando"); }
+        else { t = textoStatus; erro = statusErro; }
+        status.Text = t;
+        status.ForeColor = clicavel ? Color.FromArgb(196, 170, 255) : erro ? Tema.Perigo : Tema.Suave;
+        status.Cursor = clicavel ? Cursors.Hand : Cursors.Default;
+        dicas.SetToolTip(status, t.Length > 60 ? t : "");
+    }
+
+    void CliqueStatus()
+    {
+        if (YtDlp.Caminho != null || YtDlp.Progresso >= 0) return;
+        YtDlp.Instalar(
+            delegate(int p) { try { BeginInvoke((MethodInvoker)MostrarStatus); } catch { } },
+            delegate(string erro)
+            {
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        textoStatus = erro == null ? "yt-dlp instalado. Já pode tocar." : "Não deu para instalar o yt-dlp: " + erro;
+                        statusErro = erro != null;
+                        MostrarStatus();
+                    });
+                }
+                catch { }
+            });
+        MostrarStatus();
+    }
+
+    void AtualizarVolume()
+    {
+        bVolume.Text = Musica.Volume == 0 ? GMudo : GVolume;
+    }
+
+    void Atualizar()
+    {
+        if (IsDisposed) return;
+        Faixa f = Musica.Atual;
+        titulo.Text = f != null ? f.Titulo : "Nada tocando";
+        info.Text = f == null ? "Busque uma música para começar"
+                  : Musica.Carregando ? "Carregando…" + (f.Artista.Length > 0 ? "  " + f.Artista : "")
+                  : f.Info;
+        bTocar.Text = Musica.Tocando || Musica.Carregando ? GPausar : GTocar;
+        bool fav = f != null && Musica.EhFavorita(f.Id);
+        bFavorita.Text = fav ? GCoracaoCheio : GCoracao;
+        bFavorita.ForeColor = fav ? Tema.Destaque : Tema.Texto;
+        dicas.SetToolTip(bFavorita, fav ? "Tirar das favoritas" : "Favoritar");
+        bContinuar.ForeColor = Musica.Continuar ? Tema.Destaque : Tema.Suave;
+        dicas.SetToolTip(bContinuar, Musica.Continuar ? "Quando a fila acabar, segue com músicas parecidas (ligado)"
+                                                      : "Quando a fila acabar, para (clique para seguir com músicas parecidas)");
+        if (capa.Url != (f != null ? f.Capa : null)) { capa.Url = f != null ? f.Capa : null; capa.Invalidate(); }
+        if (!volume.Arrastando) volume.Valor = Musica.Volume;
+        AtualizarVolume();
+        MostrarStatus();
+        RecarregarLista();
+        AtualizarTempo();
+    }
+
+    void AtualizarTempo()
+    {
+        if (progresso.Arrastando) return;
+        double d = Musica.Duracao, p = Musica.Posicao;
+        progresso.Maximo = Math.Max(1, (int)d);
+        progresso.Valor = (int)p;
+        tempo.Text = Faixa.Tempo(p);
+        total.Text = d > 0 ? Faixa.Tempo(d) : "-:--";
+    }
+
+    // ---- Teclas ----
+    protected override bool ProcessCmdKey(ref Message msg, Keys k)
+    {
+        if (k == Keys.Escape) { Close(); return true; }
+        if (k == (Keys.Control | Keys.F) || k == (Keys.Control | Keys.L)) { busca.Focus(); busca.SelectAll(); return true; }
+        if (k == Keys.Enter && busca.Focused) { Buscar(); return true; }
+        if (k == Keys.Enter && lista.Focused && lista.SelectedIndex >= 0) { TocarItem(lista.SelectedIndex); return true; }
+        if (k == Keys.Space && !busca.Focused) { Musica.PausarOuContinuar(); return true; }
+        if (k == Keys.Delete && lista.Focused && aba == AbaFila && lista.SelectedIndex >= 0) { Musica.Remover(lista.SelectedIndex); return true; }
+        if (k == (Keys.Control | Keys.Right)) { Musica.Proxima(); return true; }
+        if (k == (Keys.Control | Keys.Left)) { Musica.Anterior(); return true; }
+        if (k == (Keys.Control | Keys.Up)) { Musica.DefinirVolume(Musica.Volume + 5); Atualizar(); Musica.SalvarEstado(); return true; }
+        if (k == (Keys.Control | Keys.Down)) { Musica.DefinirVolume(Musica.Volume - 5); Atualizar(); Musica.SalvarEstado(); return true; }
+        if (k == Keys.Down && busca.Focused && lista.Items.Count > 0)
+        {
+            lista.Focus();
+            if (lista.SelectedIndex < 0) lista.SelectedIndex = 0;
+            return true;
+        }
+        if (k == (Keys.Control | Keys.Tab)) { MostrarAba((aba + 1) % abas.Length); return true; }
+        return base.ProcessCmdKey(ref msg, k);
+    }
+
+    // Para os testes
+    public void BuscarTexto(string q) { busca.Text = q; Buscar(); }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        if (Atual == this) Atual = null;
+        Musica.Mudou -= Atualizar;
+        relogio.Dispose();
+        dicas.Dispose();
+        base.OnFormClosed(e);
+        Capas.Limpar();
+        icone.Dispose();
         App.Aparar();
     }
 }
