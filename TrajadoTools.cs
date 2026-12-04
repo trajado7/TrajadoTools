@@ -1666,51 +1666,6 @@ static class Som
             return false;
         }
     }
-
-    // MODO JOGO (v2.4.2, pedido do dono): dois toques subindo ao ligar e
-    // descendo ao desligar, para saber sem olhar (dentro do jogo).
-    static IntPtr wavLigou, wavDesligou;
-
-    public static byte[] Tons(double[] freqs)
-    {
-        int porTom = Amostras * 11 / 100, folga = Amostras * 2 / 100;   // 110 ms cada, 20 ms entre
-        int total = freqs.Length * (porTom + folga);
-        short[] sons = new short[total];
-        for (int k = 0; k < freqs.Length; k++)
-            for (int i = 0; i < porTom; i++)
-            {
-                double t = (double)i / Amostras;
-                double env = Math.Min(1, i / (Amostras * 0.006)) * Math.Exp(-t * 14);   // ataque curto, cai suave
-                double v = env * (0.8 * Math.Sin(2 * Math.PI * freqs[k] * t) + 0.2 * Math.Sin(4 * Math.PI * freqs[k] * t));
-                sons[k * (porTom + folga) + i] = (short)(Math.Max(-1, Math.Min(1, v)) * 20000);
-            }
-        using (MemoryStream ms = new MemoryStream(44 + total * 2))
-        using (BinaryWriter w = new BinaryWriter(ms))
-        {
-            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + total * 2);
-            w.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); w.Write(16);
-            w.Write((short)1); w.Write((short)1); w.Write(Amostras); w.Write(Amostras * 2); w.Write((short)2); w.Write((short)16);
-            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(total * 2);
-            foreach (short a in sons) w.Write(a);
-            w.Flush();
-            return ms.ToArray();
-        }
-    }
-
-    public static void TocarModoJogo(bool ligou)
-    {
-        try
-        {
-            if (wavLigou == IntPtr.Zero)
-            {
-                byte[] a = Tons(new[] { 660.0, 990.0 }), b = Tons(new[] { 880.0, 587.0 });
-                wavLigou = Marshal.AllocHGlobal(a.Length); Marshal.Copy(a, 0, wavLigou, a.Length);
-                wavDesligou = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, wavDesligou, b.Length);
-            }
-            Nativo.PlaySound(ligou ? wavLigou : wavDesligou, IntPtr.Zero, Assincrono | SemPadrao | DaMemoria);
-        }
-        catch (Exception ex) { App.Log("Erro ao tocar o som do modo jogo: " + ex.Message); }
-    }
 }
 
 
@@ -5968,13 +5923,12 @@ class App : ApplicationContext
         else ModoJogo.Ligar(false);
     }
 
-    // Mensagem na tela + som a cada vez que o modo jogo liga ou desliga
-    // (pedido do dono, 01/12/2026). O aviso fica por cima do jogo em tela cheia
-    // e nao sai nos clipes.
+    // Mensagem na tela a cada vez que o modo jogo liga ou desliga (pedido do
+    // dono, 01/12/2026). O aviso fica por cima do jogo em tela cheia e nao sai
+    // nos clipes. O som de dois toques saiu em 04/12/2026: incomodava.
     void ModoJogoMudou()
     {
         AtualizarMenuJogo();
-        Som.TocarModoJogo(ModoJogo.Ligado);
         if (ModoJogo.Ligado)
             Aviso.Mostrar(ModoJogo.LigadoSozinho ? "Modo jogo ligado (BlueStacks aberto)" : "Modo jogo ligado", ModoJogo.UltimoResumo, Tema.Sucesso);
         else

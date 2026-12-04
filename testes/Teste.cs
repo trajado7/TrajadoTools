@@ -1388,8 +1388,6 @@ static class Teste
         Nucleo nuc = new Nucleo();
         // v2.4.2: a otimizacao tem janela propria (Win + X); o Win + V voltou a 3 abas
         Ok(Config.Padrao[Config.AbrirOtimizacao].Mods == Atalho.Win && Config.Padrao[Config.AbrirOtimizacao].Vk == 0x58, "otim: atalho padrão Win + X");
-        byte[] somLigou = Som.Tons(new[] { 660.0, 990.0 });
-        Ok(somLigou.Length > 44 + 22050 / 10 * 2 * 2, "otim: som do modo jogo gerado (" + somLigou.Length + " bytes)");
         int procDisc;
         long mbDisc = Otimizacao.MemoriaDiscord(out procDisc);
         Console.WriteLine("discord: " + mbDisc + " MB em " + procDisc + " processo(s)");
