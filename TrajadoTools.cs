@@ -15340,11 +15340,15 @@ static class DiscordPresenca
     }
 
     // Capa maior para o Discord (a da lista e pequena)
-    static string CapaGrande(string url)
+    static string CapaGrande(Faixa f)
     {
+        string url = f.Capa;
+        // O proxy de imagens do Discord devolve 404 para i.ytimg.com/vi/<id>/hqdefault.jpg e mqdefault.jpg
+        // (aparece um "?" no perfil), mas entrega a mesma capa pelo caminho vi_webp (testado em 04/12/2026).
+        if (Faixa.IdValido(f.Id) && (string.IsNullOrEmpty(url) || url.Contains("ytimg.com/")))
+            return "https://i.ytimg.com/vi_webp/" + f.Id + "/hqdefault.webp";
         if (string.IsNullOrEmpty(url) || !url.StartsWith("https://")) return null;
         url = System.Text.RegularExpressions.Regex.Replace(url, "=w\\d+-h\\d+", "=w544-h544");
-        url = url.Replace("/mqdefault.jpg", "/hqdefault.jpg");
         return url.Length <= 256 ? url : null;
     }
 
@@ -15359,7 +15363,7 @@ static class DiscordPresenca
         a.Append(",\"timestamps\":{\"start\":").Append(ini);
         if (fim > ini) a.Append(",\"end\":").Append(fim);
         a.Append("},\"assets\":{");
-        string capa = CapaGrande(f.Capa);
+        string capa = CapaGrande(f);
         if (capa != null) a.Append("\"large_image\":").Append(Json.Aspas(capa)).Append(",");
         a.Append("\"large_text\":").Append(Json.Aspas(Campo(f.Album.Length > 0 ? f.Album : f.Titulo))).Append("}");
         if (!semExtras && Faixa.IdValido(f.Id))

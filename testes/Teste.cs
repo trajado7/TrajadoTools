@@ -754,6 +754,8 @@ static class Teste
         Ok((double)Json.Ir(j, "args.activity.timestamps.end") == 201000, "barra de tempo");
         Ok((Json.Ir(j, "args.activity.assets.large_image") as string ?? "").Contains("=w544-h544"), "capa grande");
         Ok((Json.Ir(j, "args.activity.buttons.0.url") as string ?? "").EndsWith("s2XQtjS_ZqQ"), "botao do YouTube");
+        Faixa video = f.Copia(); video.Capa = "https://i.ytimg.com/vi/s2XQtjS_ZqQ/hq720.jpg?sqp=abc&rs=def";
+        Ok(Json.Ir(Json.Ler(DiscordPresenca.Comando(video, 1, 0, true)), "args.activity.assets.large_image") as string == "https://i.ytimg.com/vi_webp/s2XQtjS_ZqQ/hqdefault.webp", "capa do YouTube vai em vi_webp (o proxy do Discord recusa o jpg)");
         Faixa curta = new Faixa(); curta.Id = "s2XQtjS_ZqQ"; curta.Titulo = "1";
         Ok((Json.Ir(Json.Ler(DiscordPresenca.Comando(curta, 1, 0, true)), "args.activity.details") as string).Length >= 2, "nome de 1 letra vira 2+");
         object limpar = Json.Ler(DiscordPresenca.Comando(null, 0, 0, false));
