@@ -738,6 +738,33 @@ static class Teste
         Ok(JanelaMusica.Atual == null, "janela fechou");
     }
 
+    // ---- Atividade no Discord (v2.6) ----
+    static void TestarDiscord()
+    {
+        Faixa f = new Faixa();
+        f.Id = "s2XQtjS_ZqQ"; f.Titulo = "Veterano \"ao vivo\""; f.Artista = "Matuê"; f.Album = "333";
+        f.Capa = "https://yt3.googleusercontent.com/abc=w120-h120-l90-rj";
+        string c = DiscordPresenca.Comando(f, 1000, 201000, true);
+        Console.WriteLine(c);
+        object j = Json.Ler(c);
+        Ok(Json.Ir(j, "cmd") as string == "SET_ACTIVITY", "comando SET_ACTIVITY");
+        Ok((double)Json.Ir(j, "args.activity.type") == 2, "tipo 2 = Ouvindo");
+        Ok(Json.Ir(j, "args.activity.details") as string == "Veterano \"ao vivo\"", "nome da musica com aspas");
+        Ok(Json.Ir(j, "args.activity.state") as string == "Matuê", "artista");
+        Ok((double)Json.Ir(j, "args.activity.timestamps.end") == 201000, "barra de tempo");
+        Ok((Json.Ir(j, "args.activity.assets.large_image") as string ?? "").Contains("=w544-h544"), "capa grande");
+        Ok((Json.Ir(j, "args.activity.buttons.0.url") as string ?? "").EndsWith("s2XQtjS_ZqQ"), "botao do YouTube");
+        Faixa curta = new Faixa(); curta.Id = "s2XQtjS_ZqQ"; curta.Titulo = "1";
+        Ok((Json.Ir(Json.Ler(DiscordPresenca.Comando(curta, 1, 0, true)), "args.activity.details") as string).Length >= 2, "nome de 1 letra vira 2+");
+        object limpar = Json.Ler(DiscordPresenca.Comando(null, 0, 0, false));
+        Ok(Json.Ir(limpar, "args.pid") != null && Json.Ir(limpar, "args.activity") == null, "limpar = sem activity");
+
+        if (System.Diagnostics.Process.GetProcessesByName("Discord").Length == 0) { Console.WriteLine("Discord fechado: pulei o teste de conexao"); return; }
+        string r = DiscordPresenca.TestarConexao("1");
+        Console.WriteLine("id invalido: " + r);
+        Ok(!r.StartsWith("ok") && (r.Contains("recusado") || r.Contains("erro")), "o Discord responde e recusa um id invalido");
+    }
+
     // ---- Clipes e galeria ----
     static bool Esperar(Func<bool> condicao, int ms)
     {
@@ -1734,6 +1761,13 @@ static class Teste
         if (args.Length > 1 && args[1] == "otimizacao")
         {
             TestarOtimizacao(saida);
+            Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
+            Environment.Exit(falhas == 0 ? 0 : 1);
+        }
+        if (args.Length > 1 && args[1] == "discord")
+        {
+            if (args.Length > 2) { Console.WriteLine("id " + args[2] + ": " + DiscordPresenca.TestarConexao(args[2])); Environment.Exit(0); }
+            TestarDiscord();
             Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
             Environment.Exit(falhas == 0 ? 0 : 1);
         }

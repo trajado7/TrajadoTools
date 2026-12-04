@@ -167,6 +167,9 @@ static class Config
     public static int  AutoRam      = 0;              // libera a RAM sozinho acima de X% (0 = nao)
     public static bool DiscordLeve  = true;           // no modo jogo: Discord em prioridade baixa e enxuto a cada minuto
     public static List<string> FecharNoJogo = new List<string>();   // fechados ao ligar o modo jogo
+    // Discord (v2.6): mostrar a musica do player no perfil
+    public static bool DiscordAtividade = true;
+    public static string DiscordAppId = "";   // vazio = o aplicativo "Trajado Tools" do dono
     public static readonly int[] Prazos = { 1, 12, 24, 168, 720, 0 };
     public static readonly string[] NomesPrazos = { "1 hora", "12 horas", "1 dia", "7 dias", "30 dias", "Nunca" };
 
@@ -229,6 +232,8 @@ static class Config
                 else if (chave == "ModoJogoAuto") ModoJogoAuto = valor == "1";
                 else if (chave == "MenuDireito") MenuDireito = valor == "1";
                 else if (chave == "DiscordLeve") DiscordLeve = valor == "1";
+                else if (chave == "DiscordAtividade") DiscordAtividade = valor == "1";
+                else if (chave == "DiscordAppId") { ulong id; if (valor.Length == 0 || ulong.TryParse(valor, out id)) DiscordAppId = valor; }
                 else if (chave == "AutoRam") { int r; if (int.TryParse(valor, out r) && r >= 0 && r <= 99) AutoRam = r; }
                 else if (chave == "FecharNoJogo")
                 {
@@ -266,6 +271,8 @@ static class Config
             sb.AppendLine("MenuDireito=" + (MenuDireito ? "1" : "0"));
             sb.AppendLine("AutoRam=" + AutoRam);
             sb.AppendLine("DiscordLeve=" + (DiscordLeve ? "1" : "0"));
+            sb.AppendLine("DiscordAtividade=" + (DiscordAtividade ? "1" : "0"));
+            sb.AppendLine("DiscordAppId=" + DiscordAppId);
             sb.AppendLine("FecharNoJogo=" + string.Join("|", FecharNoJogo.ToArray()));
             for (int i = 0; i < Atalhos.Length; i++)
                 sb.AppendLine("Atalho" + i + "=" + Atalhos[i].Mods + "," + Atalhos[i].Vk);
@@ -5872,6 +5879,7 @@ class App : ApplicationContext
         if (pausado) t = TextoBandeja + " (pausado)";
         if (t.Length > 63) t = t.Substring(0, 62) + "…";
         try { bandeja.Text = t; } catch { }
+        DiscordPresenca.Atualizar(f, Musica.Tocando, Musica.Posicao, Musica.Duracao);
     }
 
     // ---- Otimizacao (janela propria no Win + X desde a v2.4.2) ----
@@ -6021,6 +6029,13 @@ class App : ApplicationContext
         musicaPausar.Click += delegate { Musica.PausarOuContinuar(); };
         ToolStripMenuItem musicaProxima = new ToolStripMenuItem("Próxima música");
         musicaProxima.Click += delegate { Musica.Proxima(); };
+        ToolStripMenuItem musicaDiscord = new ToolStripMenuItem("Mostrar a música no Discord");
+        musicaDiscord.Click += delegate
+        {
+            Config.DiscordAtividade = !Config.DiscordAtividade;
+            Config.Salvar();
+            DiscordPresenca.MudouConfig();
+        };
 
         ToolStripMenuItem pausar = new ToolStripMenuItem("Pausar captura");
         pausar.CheckOnClick = true;
@@ -6052,6 +6067,8 @@ class App : ApplicationContext
             bool temMusica = Musica.Atual != null && TeclasMidia.Usado;
             musicaPausar.Visible = musicaProxima.Visible = temMusica;
             musicaPausar.Text = Musica.Tocando || Musica.Carregando ? "Pausar música" : "Continuar música";
+            musicaDiscord.Checked = Config.DiscordAtividade;
+            musicaDiscord.Visible = DiscordPresenca.AppId.Length > 0;
         };
 
         ToolStripMenuItem limpar = new ToolStripMenuItem("Limpar hist\u00f3rico");
@@ -6071,7 +6088,7 @@ class App : ApplicationContext
         menu.Items.AddRange(new ToolStripItem[] {
             abrir, salvos, emotes, recortar, desenhar, config, new ToolStripSeparator(),
             otimizar, itemModoJogo, new ToolStripSeparator(),
-            musica, musicaPausar, musicaProxima, new ToolStripSeparator(),
+            musica, musicaPausar, musicaProxima, musicaDiscord, new ToolStripSeparator(),
             galeria, salvarClipe, gravar, replay, new ToolStripSeparator(),
             pausar, pasta, new ToolStripSeparator(), limpar, sair });
         return menu;
@@ -15113,6 +15130,258 @@ class JanelaMusica : Form
         Capas.Limpar();
         icone.Dispose();
         App.Aparar();
+    }
+}
+
+
+// Atividade no perfil do Discord (Rich Presence): enquanto o player toca,
+// aparece "Ouvindo Trajado Tools" com a musica, o artista, a capa e o tempo.
+// Fala com o Discord aberto no PC pelo canal local \\.\pipe\discord-ipc-N
+// (o mesmo que o Spotify e os jogos usam). Nada passa pela internet aqui.
+static class DiscordPresenca
+{
+    // Aplicativo "Trajado Tools" criado pelo dono no portal do Discord (o nome
+    // dele e o que aparece em "Ouvindo ..."). config.ini DiscordAppId troca.
+    public const string AppIdPadrao = "1578448380089335980";
+
+    static readonly object trava = new object(), escrita = new object();
+    static readonly AutoResetEvent acordar = new AutoResetEvent(false);
+    static Thread laco;
+    static Faixa faixa;
+    static bool tocando;
+    static long inicioMs, fimMs;
+    static volatile System.IO.Pipes.NamedPipeClientStream pipe;
+    static volatile bool semExtras, reenviar;
+    public static volatile string Estado = "parado";
+
+    public static string AppId { get { return Config.DiscordAppId.Length > 0 ? Config.DiscordAppId : AppIdPadrao; } }
+
+    static long Agora() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
+
+    // Chamado a cada mudanca do player (thread da janela; nao espera nada)
+    public static void Atualizar(Faixa f, bool toca, double posicao, double duracao)
+    {
+        lock (trava)
+        {
+            faixa = toca ? f : null;
+            tocando = toca && f != null;
+            inicioMs = Agora() - (long)(Math.Max(0, posicao) * 1000);
+            fimMs = duracao > 1 ? inicioMs + (long)(duracao * 1000) : 0;
+        }
+        if (laco == null && (toca || pipe != null))
+        {
+            laco = new Thread(Laco);
+            laco.IsBackground = true;
+            laco.Name = "discord";
+            laco.Start();
+        }
+        acordar.Set();
+    }
+
+    public static void MudouConfig() { reenviar = true; acordar.Set(); }
+
+    static void Laco()
+    {
+        string enviado = null;   // id da musica mostrada; null = nada; "?" = reenviar
+        long enviadoInicio = 0;
+        DateTime ultimoEnvio = DateTime.MinValue;
+        while (true)
+        {
+            acordar.WaitOne(15000);
+            try
+            {
+                Faixa f;
+                bool toca;
+                long ini, fim;
+                lock (trava) { f = faixa; toca = tocando; ini = inicioMs; fim = fimMs; }
+                bool mostrar = toca && Config.DiscordAtividade && AppId.Length > 0;
+                string id = mostrar ? f.Id : null;
+                if (reenviar) { reenviar = false; enviado = "?"; }
+
+                System.IO.Pipes.NamedPipeClientStream p = pipe;
+                if (p == null || !p.IsConnected)
+                {
+                    Fechar();
+                    if (id == null) { enviado = null; Estado = "parado"; continue; }   // nada para mostrar nem limpar
+                    enviado = "?";
+                    if (!Conectar()) continue;                                         // Discord fechado: tenta em 15 s
+                }
+                // So o relogio andou (alguns ms entre os avisos): nao reenvia
+                if (id == enviado && (id == null || Math.Abs(ini - enviadoInicio) < 3000)) continue;
+
+                // O Discord aceita poucas atualizacoes seguidas: no maximo uma a cada 4 s
+                double espera = 4000 - (DateTime.Now - ultimoEnvio).TotalMilliseconds;
+                if (espera > 0) { Thread.Sleep((int)espera); acordar.Set(); continue; }
+
+                Enviar(1, Comando(f, ini, fim, mostrar));
+                ultimoEnvio = DateTime.Now;
+                enviado = id;
+                enviadoInicio = ini;
+                Estado = id != null ? "mostrando " + f.Titulo : "limpo";
+            }
+            catch (Exception ex)
+            {
+                Estado = "erro: " + ex.Message;
+                Fechar();
+                enviado = "?";
+            }
+        }
+    }
+
+    static bool Conectar()
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            System.IO.Pipes.NamedPipeClientStream p = new System.IO.Pipes.NamedPipeClientStream(".", "discord-ipc-" + i,
+                System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+            try { p.Connect(300); }
+            catch { p.Dispose(); continue; }
+            pipe = p;
+            try
+            {
+                Enviar(0, "{\"v\":1,\"client_id\":" + Json.Aspas(AppId) + "}");
+                int op;
+                string resp = Ler(p, out op, 5000);
+                if (op != 1 || resp.IndexOf("\"READY\"") < 0)
+                {
+                    Estado = "recusado: " + resp;
+                    App.Log("Discord recusou a atividade: " + resp);
+                    Fechar();
+                    return false;
+                }
+                Estado = "conectado";
+                Thread leitor = new Thread(LerSempre, 64 * 1024);
+                leitor.IsBackground = true;
+                leitor.Name = "discord-leitor";
+                leitor.Start(p);
+                return true;
+            }
+            catch (Exception ex) { Estado = "erro: " + ex.Message; Fechar(); }
+        }
+        if (!Estado.StartsWith("recusado") && !Estado.StartsWith("erro")) Estado = "Discord fechado";
+        return false;
+    }
+
+    // Respostas do Discord: responde o ping e percebe quando ele fecha
+    static void LerSempre(object o)
+    {
+        System.IO.Pipes.NamedPipeClientStream p = (System.IO.Pipes.NamedPipeClientStream)o;
+        try
+        {
+            while (true)
+            {
+                int op;
+                string j = Ler(p, out op, 0);
+                if (op == 3) { Enviar(4, j); continue; }   // ping -> pong
+                if (op == 2) break;                        // o Discord fechou a conversa
+                if (j.IndexOf("\"evt\":\"ERROR\"") >= 0)
+                {
+                    App.Log("Discord recusou a atividade: " + j);
+                    // Discord antigo: tenta de novo sem o status na lista de membros e sem o botao
+                    if (!semExtras) { semExtras = true; reenviar = true; acordar.Set(); }
+                }
+            }
+        }
+        catch { }
+        if (pipe == p) { Fechar(); acordar.Set(); }
+    }
+
+    static void LerExato(Stream s, byte[] b, int ms)
+    {
+        int n = 0;
+        while (n < b.Length)
+        {
+            IAsyncResult ar = s.BeginRead(b, n, b.Length - n, null, null);
+            if (ms > 0 && !ar.AsyncWaitHandle.WaitOne(ms)) throw new TimeoutException("o Discord não respondeu");
+            int r = s.EndRead(ar);
+            if (r <= 0) throw new EndOfStreamException();
+            n += r;
+        }
+    }
+
+    static string Ler(Stream s, out int op, int ms)
+    {
+        byte[] cab = new byte[8];
+        LerExato(s, cab, ms);
+        op = BitConverter.ToInt32(cab, 0);
+        int tam = BitConverter.ToInt32(cab, 4);
+        if (tam < 0 || tam > 1024 * 1024) throw new InvalidDataException("resposta estranha do Discord");
+        byte[] d = new byte[tam];
+        LerExato(s, d, ms);
+        return Encoding.UTF8.GetString(d);
+    }
+
+    static void Enviar(int op, string json)
+    {
+        System.IO.Pipes.NamedPipeClientStream p = pipe;
+        if (p == null) throw new IOException("sem conexão com o Discord");
+        byte[] d = Encoding.UTF8.GetBytes(json);
+        byte[] b = new byte[8 + d.Length];
+        BitConverter.GetBytes(op).CopyTo(b, 0);
+        BitConverter.GetBytes(d.Length).CopyTo(b, 4);
+        d.CopyTo(b, 8);
+        lock (escrita) { p.Write(b, 0, b.Length); p.Flush(); }
+    }
+
+    static void Fechar()
+    {
+        System.IO.Pipes.NamedPipeClientStream p = pipe;
+        pipe = null;
+        if (p != null) try { p.Dispose(); } catch { }
+    }
+
+    // O Discord pede de 2 a 128 caracteres
+    static string Campo(string s)
+    {
+        s = (s ?? "").Trim();
+        if (s.Length > 128) s = s.Substring(0, 127) + "\u2026";
+        if (s.Length < 2) s = "\u266A " + s;
+        return s;
+    }
+
+    // Capa maior para o Discord (a da lista e pequena)
+    static string CapaGrande(string url)
+    {
+        if (string.IsNullOrEmpty(url) || !url.StartsWith("https://")) return null;
+        url = System.Text.RegularExpressions.Regex.Replace(url, "=w\\d+-h\\d+", "=w544-h544");
+        url = url.Replace("/mqdefault.jpg", "/hqdefault.jpg");
+        return url.Length <= 256 ? url : null;
+    }
+
+    public static string Comando(Faixa f, long ini, long fim, bool mostrar)
+    {
+        string inicio = "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"" + Guid.NewGuid().ToString("N") + "\",\"args\":{\"pid\":" + Process.GetCurrentProcess().Id;
+        if (!mostrar) return inicio + "}}";   // sem "activity": limpa o perfil
+        StringBuilder a = new StringBuilder("{\"type\":2");   // 2 = "Ouvindo"
+        if (!semExtras) a.Append(",\"status_display_type\":2");   // lista de membros: "Ouvindo <musica>"
+        a.Append(",\"details\":").Append(Json.Aspas(Campo(f.Titulo)));
+        a.Append(",\"state\":").Append(Json.Aspas(Campo(f.Artista.Length > 0 ? f.Artista : Config.Nome)));
+        a.Append(",\"timestamps\":{\"start\":").Append(ini);
+        if (fim > ini) a.Append(",\"end\":").Append(fim);
+        a.Append("},\"assets\":{");
+        string capa = CapaGrande(f.Capa);
+        if (capa != null) a.Append("\"large_image\":").Append(Json.Aspas(capa)).Append(",");
+        a.Append("\"large_text\":").Append(Json.Aspas(Campo(f.Album.Length > 0 ? f.Album : f.Titulo))).Append("}");
+        if (!semExtras && Faixa.IdValido(f.Id))
+            a.Append(",\"buttons\":[{\"label\":\"Ouvir no YouTube\",\"url\":").Append(Json.Aspas(f.Link)).Append("}]");
+        a.Append("}");
+        return inicio + ",\"activity\":" + a + "}}";
+    }
+
+    // Para o teste: conecta com um id e diz o que o Discord respondeu
+    public static string TestarConexao(string id)
+    {
+        string antes = Config.DiscordAppId;
+        Config.DiscordAppId = id;
+        try
+        {
+            Fechar();
+            bool ok = Conectar();
+            string e = Estado;
+            Fechar();
+            return (ok ? "ok " : "") + e;
+        }
+        finally { Config.DiscordAppId = antes; }
     }
 }
 
