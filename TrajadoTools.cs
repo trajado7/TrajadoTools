@@ -170,6 +170,7 @@ static class Config
     // Discord (v2.6): mostrar a musica do player no perfil
     public static bool DiscordAtividade = true;
     public static string DiscordAppId = "";   // vazio = o aplicativo "Trajado Tools" do dono
+    public static string DiscordLink = "https://www.instagram.com/trajadovendas";   // clique no nome da musica e na capa; vazio = sem link
     public static readonly int[] Prazos = { 1, 12, 24, 168, 720, 0 };
     public static readonly string[] NomesPrazos = { "1 hora", "12 horas", "1 dia", "7 dias", "30 dias", "Nunca" };
 
@@ -234,6 +235,7 @@ static class Config
                 else if (chave == "DiscordLeve") DiscordLeve = valor == "1";
                 else if (chave == "DiscordAtividade") DiscordAtividade = valor == "1";
                 else if (chave == "DiscordAppId") { ulong id; if (valor.Length == 0 || ulong.TryParse(valor, out id)) DiscordAppId = valor; }
+                else if (chave == "DiscordLink") { if (valor.Length == 0 || (valor.StartsWith("https://") && valor.Length <= 256)) DiscordLink = valor; }
                 else if (chave == "AutoRam") { int r; if (int.TryParse(valor, out r) && r >= 0 && r <= 99) AutoRam = r; }
                 else if (chave == "FecharNoJogo")
                 {
@@ -273,6 +275,7 @@ static class Config
             sb.AppendLine("DiscordLeve=" + (DiscordLeve ? "1" : "0"));
             sb.AppendLine("DiscordAtividade=" + (DiscordAtividade ? "1" : "0"));
             sb.AppendLine("DiscordAppId=" + DiscordAppId);
+            sb.AppendLine("DiscordLink=" + DiscordLink);
             sb.AppendLine("FecharNoJogo=" + string.Join("|", FecharNoJogo.ToArray()));
             for (int i = 0; i < Atalhos.Length; i++)
                 sb.AppendLine("Atalho" + i + "=" + Atalhos[i].Mods + "," + Atalhos[i].Vk);
@@ -15359,12 +15362,15 @@ static class DiscordPresenca
         StringBuilder a = new StringBuilder("{\"type\":2");   // 2 = "Ouvindo"
         if (!semExtras) a.Append(",\"status_display_type\":2");   // lista de membros: "Ouvindo <musica>"
         a.Append(",\"details\":").Append(Json.Aspas(Campo(f.Titulo)));
+        bool link = !semExtras && Config.DiscordLink.Length > 0;   // clicar no nome da musica abre o Instagram do dono
+        if (link) a.Append(",\"details_url\":").Append(Json.Aspas(Config.DiscordLink));
         a.Append(",\"state\":").Append(Json.Aspas(Campo(f.Artista.Length > 0 ? f.Artista : Config.Nome)));
         a.Append(",\"timestamps\":{\"start\":").Append(ini);
         if (fim > ini) a.Append(",\"end\":").Append(fim);
         a.Append("},\"assets\":{");
         string capa = CapaGrande(f);
         if (capa != null) a.Append("\"large_image\":").Append(Json.Aspas(capa)).Append(",");
+        if (capa != null && link) a.Append("\"large_url\":").Append(Json.Aspas(Config.DiscordLink)).Append(",");   // e clicar na capa tambem
         a.Append("\"large_text\":").Append(Json.Aspas(Campo(f.Album.Length > 0 ? f.Album : f.Titulo))).Append("}");
         if (!semExtras && Faixa.IdValido(f.Id))
             a.Append(",\"buttons\":[{\"label\":\"Ouvir no YouTube\",\"url\":").Append(Json.Aspas(f.Link)).Append("}]");
