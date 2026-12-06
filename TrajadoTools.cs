@@ -13878,6 +13878,30 @@ class Reproducao
     }
 }
 
+// Playlist do usuario (nome + musicas na ordem); gravada em musica-playlists.txt
+class Playlist
+{
+    public string Nome = "";
+    public readonly List<Faixa> Faixas = new List<Faixa>();
+
+    public bool Tem(string id) { return Faixas.Exists(f => f.Id == id); }
+
+    // "12 músicas • 43 min"
+    public string Resumo
+    {
+        get
+        {
+            if (Faixas.Count == 0) return "vazia";
+            int s = 0;
+            foreach (Faixa f in Faixas) s += f.Segundos;
+            string r = Faixas.Count == 1 ? "1 música" : Faixas.Count + " músicas";
+            if (s >= 3600) r += " • " + (s / 3600) + " h " + (s / 60 % 60) + " min";
+            else if (s >= 60) r += " • " + (s / 60) + " min";
+            return r;
+        }
+    }
+}
+
 // Lido pelo gancho do teclado (outra thread): as teclas de midia vem para o
 // player enquanto ele toca e ate 15 minutos depois de pausar. Fora disso,
 // elas continuam indo para o Chrome e os outros programas.
@@ -13905,6 +13929,7 @@ static class Musica
 
     public static readonly List<Faixa> Fila = new List<Faixa>();
     public static readonly List<Faixa> Favoritas = new List<Faixa>();
+    public static readonly List<Playlist> Playlists = new List<Playlist>();
     public static int Indice = -1;
     public static int Volume = 70;
     public static bool Continuar = true;   // fila acabou: segue com musicas parecidas
@@ -13927,6 +13952,7 @@ static class Musica
     static string ArqEstado { get { return Path.Combine(PastaDados, "musica.ini"); } }
     static string ArqFila { get { return Path.Combine(PastaDados, "musica-fila.txt"); } }
     static string ArqFavoritas { get { return Path.Combine(PastaDados, "musica-favoritas.txt"); } }
+    static string ArqPlaylists { get { return Path.Combine(PastaDados, "musica-playlists.txt"); } }
 
     public static Faixa Atual { get { return Indice >= 0 && Indice < Fila.Count ? Fila[Indice] : null; } }
     static Faixa Proxima_ { get { return Indice >= 0 && Indice + 1 < Fila.Count ? Fila[Indice + 1] : null; } }
@@ -14304,15 +14330,149 @@ static class Musica
         Avisar();
     }
 
+    // ---- Playlists (v2.7) ----
+    // Um arquivo so: "#<tab>Nome" abre uma playlist e as linhas seguintes sao as musicas dela
+    static string NomeLimpo(string n)
+    {
+        n = (n ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+        while (n.Contains("  ")) n = n.Replace("  ", " ");
+        return n.Length > 60 ? n.Substring(0, 60).Trim() : n;
+    }
+
+    public static Playlist AcharPlaylist(string nome)
+    {
+        nome = NomeLimpo(nome);
+        foreach (Playlist p in Playlists) if (string.Equals(p.Nome, nome, StringComparison.CurrentCultureIgnoreCase)) return p;
+        return null;
+    }
+
+    public static Playlist CriarPlaylist(string nome, out string erro)
+    {
+        erro = null;
+        nome = NomeLimpo(nome);
+        if (nome.Length == 0) { erro = "Dê um nome para a playlist."; return null; }
+        if (AcharPlaylist(nome) != null) { erro = "Já existe uma playlist chamada “" + nome + "”."; return null; }
+        Playlist p = new Playlist();
+        p.Nome = nome;
+        Playlists.Add(p);
+        SalvarPlaylists();
+        Avisar();
+        return p;
+    }
+
+    public static bool RenomearPlaylist(Playlist p, string nome, out string erro)
+    {
+        erro = null;
+        nome = NomeLimpo(nome);
+        if (nome.Length == 0) { erro = "Dê um nome para a playlist."; return false; }
+        Playlist outra = AcharPlaylist(nome);
+        if (outra != null && outra != p) { erro = "Já existe uma playlist chamada “" + nome + "”."; return false; }
+        p.Nome = nome;
+        SalvarPlaylists();
+        Avisar();
+        return true;
+    }
+
+    public static void ApagarPlaylist(Playlist p)
+    {
+        if (!Playlists.Remove(p)) return;
+        SalvarPlaylists();
+        Avisar();
+    }
+
+    // Musica que ja esta na playlist nao entra de novo; devolve quantas entraram
+    public static int AdicionarNaPlaylist(Playlist p, IEnumerable<Faixa> faixas)
+    {
+        if (p == null) return 0;
+        int n = 0;
+        foreach (Faixa f in faixas)
+            if (f != null && Faixa.IdValido(f.Id) && !p.Tem(f.Id)) { p.Faixas.Add(f.Copia()); n++; }
+        if (n > 0) { SalvarPlaylists(); Avisar(); }
+        return n;
+    }
+
+    public static bool AdicionarNaPlaylist(Playlist p, Faixa f) { return AdicionarNaPlaylist(p, new[] { f }) == 1; }
+
+    public static void TirarDaPlaylist(Playlist p, string id)
+    {
+        if (p == null || p.Faixas.RemoveAll(x => x.Id == id) == 0) return;
+        SalvarPlaylists();
+        Avisar();
+    }
+
+    public static void MoverNaPlaylist(Playlist p, int de, int para)
+    {
+        if (p == null || de < 0 || de >= p.Faixas.Count || para < 0 || para >= p.Faixas.Count || de == para) return;
+        Faixa f = p.Faixas[de];
+        p.Faixas.RemoveAt(de);
+        p.Faixas.Insert(para, f);
+        SalvarPlaylists();
+        Avisar();
+    }
+
+    // Toca a playlist inteira como fila, a partir da musica i (aleatorio: embaralha e comeca do inicio)
+    public static void TocarPlaylist(Playlist p, int i, bool aleatorio)
+    {
+        if (p == null || p.Faixas.Count == 0) return;
+        List<Faixa> l = new List<Faixa>(p.Faixas);
+        if (aleatorio)
+        {
+            Random r = new Random();
+            for (int k = l.Count - 1; k > 0; k--) { int j = r.Next(k + 1); Faixa t = l[k]; l[k] = l[j]; l[j] = t; }
+            i = 0;
+        }
+        TocarLista(l, Math.Max(0, Math.Min(i, l.Count - 1)));
+    }
+
+    static void SalvarPlaylists()
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (Playlist p in Playlists)
+        {
+            sb.Append("#\t").AppendLine(p.Nome);
+            foreach (Faixa f in p.Faixas) sb.AppendLine(f.Linha());
+        }
+        GravarTexto(ArqPlaylists, sb.ToString());
+    }
+
+    static void LerPlaylists()
+    {
+        Playlists.Clear();
+        try
+        {
+            if (!File.Exists(ArqPlaylists)) return;
+            Playlist atual = null;
+            foreach (string linha in File.ReadAllLines(ArqPlaylists, Encoding.UTF8))
+            {
+                if (linha.StartsWith("#\t"))
+                {
+                    atual = new Playlist();
+                    atual.Nome = NomeLimpo(linha.Substring(2));
+                    if (atual.Nome.Length == 0) atual.Nome = "Playlist " + (Playlists.Count + 1);
+                    Playlists.Add(atual);
+                    continue;
+                }
+                Faixa f = atual != null ? Faixa.DaLinha(linha) : null;
+                if (f != null && !atual.Tem(f.Id)) atual.Faixas.Add(f);
+            }
+        }
+        catch (Exception ex) { App.Log("Erro ao ler " + Path.GetFileName(ArqPlaylists) + ": " + ex.Message); }
+    }
+
     // ---- Disco ----
     static void Gravar(string arq, List<Faixa> l)
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (Faixa f in l) sb.AppendLine(f.Linha());
+        GravarTexto(arq, sb.ToString());
+    }
+
+    static void GravarTexto(string arq, string texto)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(arq));
-            StringBuilder sb = new StringBuilder();
-            foreach (Faixa f in l) sb.AppendLine(f.Linha());
-            File.WriteAllText(arq + ".tmp", sb.ToString(), Encoding.UTF8);
+            File.WriteAllText(arq + ".tmp", texto, Encoding.UTF8);
             if (File.Exists(arq)) File.Delete(arq);
             File.Move(arq + ".tmp", arq);
         }
@@ -14356,6 +14516,7 @@ static class Musica
     {
         Ler(ArqFila, Fila);
         Ler(ArqFavoritas, Favoritas);
+        LerPlaylists();
         try
         {
             if (!File.Exists(ArqEstado)) return;
@@ -14572,7 +14733,7 @@ class ListaFaixas : ListBox
                 g.DrawImage(b, caixa);
                 g.ResetClip();
             }
-            else TextRenderer.DrawText(g, "", JanelaMusica.Glifo, caixa, Tema.Suave, Tema.Centro);
+            else TextRenderer.DrawText(g, f.Id.StartsWith(JanelaMusica.IdPlaylist) ? "\uE8FD" : "\uE8D6", JanelaMusica.Glifo, caixa, Tema.Suave, Tema.Centro);
         }
 
         int x = caixa.Right + 12;
@@ -14662,6 +14823,129 @@ class CapaGrande : Control
     }
 }
 
+// Caixinha escura para digitar um nome (nova playlist, renomear). Enter confirma, Esc cancela.
+class PedirNome : Form
+{
+    readonly TextBox caixa;
+
+    protected override CreateParams CreateParams
+    {
+        get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }   // sombra
+    }
+
+    PedirNome(string titulo, string inicial, string botao, string erro)
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        KeyPreview = true;
+        BackColor = Tema.Borda;
+        Padding = new Padding(1);
+        Size = new Size(380, erro != null ? 178 : 156);
+        Text = titulo;
+
+        Panel raiz = new Panel();
+        raiz.Dock = DockStyle.Fill;
+        raiz.BackColor = Tema.Fundo;
+        Label t = Rotulo(titulo, Tema.Titulo, Tema.Texto);
+        t.Bounds = new Rectangle(18, 14, 340, 26);
+        Panel campo = new Panel();
+        campo.BackColor = Tema.Campo;
+        campo.Bounds = new Rectangle(18, 50, 342, 36);
+        campo.Padding = new Padding(10, 9, 10, 0);
+        caixa = new TextBox();
+        caixa.BorderStyle = BorderStyle.None;
+        caixa.Dock = DockStyle.Fill;
+        caixa.BackColor = Tema.Campo;
+        caixa.ForeColor = Tema.Texto;
+        caixa.Font = Tema.Normal;
+        caixa.MaxLength = 60;
+        caixa.Text = inicial ?? "";
+        campo.Controls.Add(caixa);
+        raiz.Controls.Add(t);
+        raiz.Controls.Add(campo);
+        int y = 100;
+        if (erro != null)
+        {
+            Label e = Rotulo(erro, Tema.Pequena, Tema.Perigo);
+            e.Bounds = new Rectangle(18, 92, 342, 20);
+            e.AutoEllipsis = true;
+            raiz.Controls.Add(e);
+            y = 122;
+        }
+        Label ok = Botao(botao, Tema.Destaque, Color.FromArgb(160, 120, 250));
+        ok.Bounds = new Rectangle(250, y, 110, 36);
+        ok.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Confirmar(); };
+        Label cancelar = Botao("Cancelar", Tema.Campo, Tema.CampoSob);
+        cancelar.Bounds = new Rectangle(132, y, 110, 36);
+        cancelar.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) DialogResult = DialogResult.Cancel; };
+        raiz.Controls.Add(ok);
+        raiz.Controls.Add(cancelar);
+        Controls.Add(raiz);
+        MouseEventHandler arrastar = delegate(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Nativo.ReleaseCapture();
+            Nativo.SendMessage(Handle, 0xA1, new IntPtr(2), IntPtr.Zero);
+        };
+        raiz.MouseDown += arrastar;
+        t.MouseDown += arrastar;
+    }
+
+    static Label Rotulo(string texto, Font f, Color cor)
+    {
+        Label l = new Label();
+        l.Text = texto;
+        l.Font = f;
+        l.ForeColor = cor;
+        l.BackColor = Color.Transparent;
+        l.UseMnemonic = false;
+        return l;
+    }
+
+    static Label Botao(string texto, Color fundo, Color sob)
+    {
+        Label l = Rotulo(texto, Tema.Negrito, Tema.Texto);
+        l.BackColor = fundo;
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.Cursor = Cursors.Hand;
+        l.MouseEnter += delegate { l.BackColor = sob; };
+        l.MouseLeave += delegate { l.BackColor = fundo; };
+        return l;
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        caixa.Focus();
+        caixa.SelectAll();
+    }
+
+    void Confirmar()
+    {
+        if (caixa.Text.Trim().Length == 0) { caixa.Focus(); return; }
+        DialogResult = DialogResult.OK;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys k)
+    {
+        if (k == Keys.Enter) { Confirmar(); return true; }
+        if (k == Keys.Escape) { DialogResult = DialogResult.Cancel; return true; }
+        return base.ProcessCmdKey(ref msg, k);
+    }
+
+    // Para os testes: responde sozinho (null = cancela) em vez de abrir a caixa
+    public static Func<string, string> Resposta;
+
+    // Devolve o nome digitado, ou null se cancelou
+    public static string Pedir(IWin32Window dono, string titulo, string inicial, string botao, string erro)
+    {
+        if (Resposta != null) return Resposta(erro == null ? titulo : titulo + " | " + erro);
+        using (PedirNome p = new PedirNome(titulo, inicial, botao, erro))
+            return p.ShowDialog(dono) == DialogResult.OK ? p.caixa.Text.Trim() : null;
+    }
+}
+
 // Janela do player (Ctrl + Alt + M). Fechar a janela NAO para a musica.
 class JanelaMusica : Form
 {
@@ -14671,12 +14955,18 @@ class JanelaMusica : Form
     public static readonly Font GlifoGrande = new Font("Segoe MDL2 Assets", 22f);
     const string GAnterior = "", GProxima = "", GTocar = "", GPausar = "",
                  GCoracao = "", GCoracaoCheio = "", GVolume = "", GMudo = "", GContinuar = "";
-    public const int AbaResultados = 0, AbaFila = 1, AbaFavoritas = 2;
+    public const int AbaResultados = 0, AbaFila = 1, AbaFavoritas = 2, AbaPlaylists = 3;
+    public const string IdPlaylist = "playlist:";   // linhas da aba Playlists (nao sao musicas)
+    const string GMais = "", GVoltar = "", GAleatorio = "", GTocarPequeno = "";
 
     readonly ToolTip dicas = new ToolTip();
     readonly TextBox busca;
     readonly Label status, vazio, titulo, info, tempo, total;
-    readonly Label bTocar, bAnterior, bProxima, bFavorita, bContinuar, bVolume;
+    readonly Label bTocar, bAnterior, bProxima, bFavorita, bPlaylist, bContinuar, bVolume;
+    // Barra em cima da lista na aba Playlists: "Nova playlist" ou "< Nome   Aleatório  Tocar"
+    readonly Panel barraPlaylist;
+    readonly Label plVoltar, plNome, plNova, plAleatorio, plTocar;
+    Playlist aberta;   // playlist aberta na aba (null = mostra todas)
     readonly BotaoAba[] abas;
     readonly ListaFaixas lista;
     readonly ChaveFonte fonte;
@@ -14796,7 +15086,7 @@ class JanelaMusica : Form
         // ---- Abas ----
         Panel barraAbas = Painel(DockStyle.Top, Tema.Fundo);
         barraAbas.Height = 42;
-        string[] nomes = { "Resultados", "Fila", "Favoritas" };
+        string[] nomes = { "Resultados", "Fila", "Favoritas", "Playlists" };
         abas = new BotaoAba[nomes.Length];
         int x = 6;
         for (int i = 0; i < nomes.Length; i++)
@@ -14824,6 +15114,32 @@ class JanelaMusica : Form
         meio.Controls.Add(lista);
         meio.Controls.Add(vazio);
 
+        barraPlaylist = Painel(DockStyle.Top, Tema.Fundo);
+        barraPlaylist.Height = 44;
+        barraPlaylist.Visible = false;
+        plVoltar = BotaoBarra(GVoltar, GlifoPequeno, "Voltar para as playlists (Backspace)", delegate { AbrirPlaylist(null); });
+        plVoltar.Dock = DockStyle.Left;
+        plVoltar.Width = 40;
+        plNome = Rotulo("", Tema.Negrito, Tema.Texto, Tema.Fundo);
+        plNome.Dock = DockStyle.Fill;
+        plNome.TextAlign = ContentAlignment.MiddleLeft;
+        plNome.Padding = new Padding(10, 0, 0, 0);
+        plNome.AutoEllipsis = true;
+        plNova = BotaoBarra("+  Nova playlist", Tema.Negrito, "Criar uma playlist", delegate { NovaPlaylist(null); });
+        plNova.Dock = DockStyle.Right;
+        plNova.Width = 140;
+        plAleatorio = BotaoBarra(GAleatorio, GlifoPequeno, "Tocar a playlist em ordem aleatória", delegate { if (aberta != null) Musica.TocarPlaylist(aberta, 0, true); });
+        plAleatorio.Dock = DockStyle.Right;
+        plAleatorio.Width = 44;
+        plTocar = BotaoBarra(GTocarPequeno, GlifoPequeno, "Tocar a playlist do começo", delegate { if (aberta != null) Musica.TocarPlaylist(aberta, 0, false); });
+        plTocar.Dock = DockStyle.Right;
+        plTocar.Width = 44;
+        Panel margemBarra = Painel(DockStyle.Right, Tema.Fundo);
+        margemBarra.Width = 8;
+        barraPlaylist.Controls.AddRange(new Control[] { plNome, plVoltar, plAleatorio, plTocar, plNova, margemBarra });
+        barraPlaylist.Padding = new Padding(8, 4, 0, 4);
+        meio.Controls.Add(barraPlaylist);   // por ultimo: encaixa em cima antes da lista
+
         // ---- Player ----
         Panel player = Painel(DockStyle.Bottom, Tema.Painel);
         player.Height = 172;
@@ -14831,13 +15147,22 @@ class JanelaMusica : Form
         capa = new CapaGrande();
         capa.Bounds = new Rectangle(16, 16, 64, 64);
         titulo = Rotulo("", Tema.Negrito, Tema.Texto, Tema.Painel);
-        titulo.Bounds = new Rectangle(92, 20, w - 92 - 60, 24);
+        titulo.Bounds = new Rectangle(92, 20, w - 92 - 100, 24);
         titulo.AutoEllipsis = true;
         info = Rotulo("", Tema.Pequena, Tema.Suave, Tema.Painel);
-        info.Bounds = new Rectangle(92, 46, w - 92 - 60, 20);
+        info.Bounds = new Rectangle(92, 46, w - 92 - 100, 20);
         info.AutoEllipsis = true;
         bFavorita = Botao(GCoracao, Glifo, "Favoritar", delegate { Musica.AlternarFavorita(Musica.Atual); });
         bFavorita.Bounds = new Rectangle(w - 56, 26, 40, 40);
+        bPlaylist = Botao(GMais, Glifo, "Adicionar a uma playlist", delegate
+        {
+            Faixa f = Musica.Atual;
+            if (f == null) return;
+            ContextMenuStrip m = CoresMenu.NovoMenu();
+            PreencherPlaylists(m.Items, f);
+            m.Show(bPlaylist, new Point(0, bPlaylist.Height));
+        });
+        bPlaylist.Bounds = new Rectangle(w - 96, 26, 40, 40);
 
         tempo = Rotulo("0:00", Tema.Pequena, Tema.Suave, Tema.Painel);
         tempo.Bounds = new Rectangle(8, 94, 50, 24);
@@ -14884,7 +15209,7 @@ class JanelaMusica : Form
         };
         volume.MouseWheel += roda;
         bVolume.MouseWheel += roda;
-        player.Controls.AddRange(new Control[] { capa, titulo, info, bFavorita, tempo, progresso, total,
+        player.Controls.AddRange(new Control[] { capa, titulo, info, bPlaylist, bFavorita, tempo, progresso, total,
                                                  bContinuar, bAnterior, bTocar, bProxima, bVolume, volume });
 
         raiz.Controls.AddRange(new Control[] { meio, player, barraAbas, status, barraBusca, cab });
@@ -14949,11 +15274,43 @@ class JanelaMusica : Form
         return l;
     }
 
+    Label BotaoBarra(string texto, Font f, string dica, EventHandler clique)
+    {
+        Label l = Rotulo(texto, f, Tema.Texto, Tema.Fundo);
+        l.TextAlign = ContentAlignment.MiddleCenter;
+        l.Cursor = Cursors.Hand;
+        l.MouseEnter += delegate { l.BackColor = Tema.Campo; };
+        l.MouseLeave += delegate { l.BackColor = Tema.Fundo; };
+        l.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) clique(l, EventArgs.Empty); };
+        if (dica.Length > 0) dicas.SetToolTip(l, dica);
+        return l;
+    }
+
     // ---- Abas e lista ----
+    bool VendoPlaylists { get { return aba == AbaPlaylists && aberta == null; } }
+
     List<Faixa> ListaDaAba()
     {
         if (aba == AbaFila) return Musica.Fila;
         if (aba == AbaFavoritas) return Musica.Favoritas;
+        if (aba == AbaPlaylists)
+        {
+            if (aberta != null && !Musica.Playlists.Contains(aberta)) aberta = null;   // foi apagada
+            if (aberta != null) return aberta.Faixas;
+            // cada playlist vira uma linha: nome, resumo e a capa da primeira musica
+            List<Faixa> linhas = new List<Faixa>();
+            for (int i = 0; i < Musica.Playlists.Count; i++)
+            {
+                Playlist p = Musica.Playlists[i];
+                Faixa l = new Faixa();
+                l.Id = IdPlaylist + i;
+                l.Titulo = p.Nome;
+                l.Artista = p.Resumo;
+                l.Capa = p.Faixas.Count > 0 ? p.Faixas[0].Capa : "";
+                linhas.Add(l);
+            }
+            return linhas;
+        }
         return resultados;
     }
 
@@ -14964,28 +15321,145 @@ class JanelaMusica : Form
         RecarregarLista();
     }
 
+    // null = volta para a lista de playlists
+    public void AbrirPlaylist(Playlist p)
+    {
+        aberta = p;
+        if (aba != AbaPlaylists) MostrarAba(AbaPlaylists); else RecarregarLista();
+        lista.ClearSelected();
+        if (lista.Items.Count > 0) lista.TopIndex = 0;
+    }
+
+    public Playlist PlaylistAberta { get { return aberta; } }
+
+    public Playlist NovaPlaylist(Faixa adicionar)
+    {
+        string erro = null;
+        string nome = "";
+        while (true)
+        {
+            nome = PedirNome.Pedir(this, "Nova playlist", nome, "Criar", erro);
+            if (nome == null) return null;
+            Playlist p = Musica.CriarPlaylist(nome, out erro);
+            if (p == null) continue;
+            if (adicionar != null) { Musica.AdicionarNaPlaylist(p, adicionar); Mensagem("Adicionada à playlist “" + p.Nome + "”"); }
+            else Mensagem("Playlist “" + p.Nome + "” criada" + Tema.Ponto + "botão direito numa música → Adicionar à playlist");
+            return p;
+        }
+    }
+
+    void RenomearPlaylist(Playlist p)
+    {
+        string erro = null, nome = p.Nome;
+        while (true)
+        {
+            nome = PedirNome.Pedir(this, "Renomear playlist", nome, "Salvar", erro);
+            if (nome == null) return;
+            if (Musica.RenomearPlaylist(p, nome, out erro)) return;
+        }
+    }
+
+    void ApagarPlaylist(Playlist p)
+    {
+        string q = p.Faixas.Count == 0 ? "" : " (" + (p.Faixas.Count == 1 ? "1 música" : p.Faixas.Count + " músicas") + ")";
+        if (MessageBox.Show(this, "Apagar a playlist “" + p.Nome + "”" + q + "?\n\nAs músicas continuam nas favoritas e no cache; só a lista some.",
+                "Apagar playlist", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (aberta == p) aberta = null;
+        Musica.ApagarPlaylist(p);
+        Mensagem("Playlist “" + p.Nome + "” apagada");
+    }
+
+    public void SalvarFilaComoPlaylist()
+    {
+        if (Musica.Fila.Count == 0) return;
+        Playlist p = NovaPlaylist(null);
+        if (p == null) return;
+        int n = Musica.AdicionarNaPlaylist(p, Musica.Fila);
+        Mensagem("A fila virou a playlist “" + p.Nome + "” (" + (n == 1 ? "1 música" : n + " músicas") + ")");
+    }
+
+    // As playlists como itens de menu: marcada = a musica ja esta nela (clicar tira)
+    void PreencherPlaylists(ToolStripItemCollection itens, Faixa f)
+    {
+        foreach (Playlist p in Musica.Playlists)
+        {
+            Playlist pp = p;
+            bool tem = p.Tem(f.Id);
+            ToolStripMenuItem it = new ToolStripMenuItem(p.Nome.Replace("&", "&&"));
+            it.Checked = tem;
+            it.Click += delegate
+            {
+                if (tem) { Musica.TirarDaPlaylist(pp, f.Id); Mensagem("Tirada da playlist “" + pp.Nome + "”"); }
+                else { Musica.AdicionarNaPlaylist(pp, f); Mensagem("Adicionada à playlist “" + pp.Nome + "”"); }
+            };
+            itens.Add(it);
+        }
+        if (Musica.Playlists.Count > 0) itens.Add(new ToolStripSeparator());
+        itens.Add("Nova playlist…", null, delegate { NovaPlaylist(f); });
+    }
+
+    ToolStripMenuItem SubmenuPlaylists(Faixa f, ToolStrip pai)
+    {
+        ToolStripMenuItem m = new ToolStripMenuItem("Adicionar à playlist");
+        m.DropDown.Renderer = pai.Renderer;   // o submenu nao herda o tema escuro sozinho
+        m.DropDown.BackColor = Tema.Painel;
+        m.DropDown.ForeColor = Tema.Texto;
+        m.DropDown.Font = Tema.Normal;
+        PreencherPlaylists(m.DropDownItems, f);
+        return m;
+    }
+
+    void Mensagem(string t)
+    {
+        textoStatus = t;
+        statusErro = false;
+        MostrarStatus();
+    }
+
     void RecarregarLista()
     {
         List<Faixa> l = ListaDaAba();
         int destaque = -1;
         Faixa a = Musica.Atual;
         if (aba == AbaFila) destaque = Musica.Indice;
-        else if (a != null) destaque = l.FindIndex(f => f.Id == a.Id);
+        else if (a != null && !VendoPlaylists) destaque = l.FindIndex(f => f.Id == a.Id);
         lista.Definir(l, destaque);
         string atalho = Config.Atalhos[Config.AbrirMusica].ToString();
         if (l.Count == 0)
         {
             vazio.Text = aba == AbaFila ? "A fila está vazia.\n\nDê dois cliques numa música para tocar. Quando a fila acabar, o player segue com músicas parecidas."
                        : aba == AbaFavoritas ? "Nenhuma favorita ainda.\n\nClique no coração da música que está tocando, ou com o botão direito numa música."
+                       : aba == AbaPlaylists && aberta == null ? "Nenhuma playlist ainda.\n\nClique em “Nova playlist” aqui em cima, ou com o botão direito numa música → Adicionar à playlist."
+                       : aba == AbaPlaylists ? "Esta playlist está vazia.\n\nBotão direito em qualquer música (busca, fila ou favoritas) → Adicionar à playlist → " + aberta.Nome + "."
                        : "Busque uma música, artista ou álbum lá em cima, ou cole um link do YouTube.\n\nEnter busca" + Tema.Ponto + "Espaço pausa" +
                          Tema.Ponto + atalho + " abre e fecha\nAs teclas de mídia do teclado também funcionam.";
             vazio.Visible = true;
             lista.Visible = false;
         }
         else { vazio.Visible = false; lista.Visible = true; }
+
+        // Barra da aba Playlists
+        barraPlaylist.Visible = aba == AbaPlaylists;
+        if (aba == AbaPlaylists)
+        {
+            bool dentro = aberta != null;
+            plVoltar.Visible = plAleatorio.Visible = plTocar.Visible = dentro;
+            plNova.Visible = !dentro;
+            plNome.Text = dentro ? aberta.Nome + "   " + aberta.Resumo
+                        : Musica.Playlists.Count == 0 ? "" : Musica.Playlists.Count == 1 ? "1 playlist" : Musica.Playlists.Count + " playlists";
+            plNome.ForeColor = dentro ? Tema.Texto : Tema.Suave;
+            plNome.Font = dentro ? Tema.Negrito : Tema.Normal;
+            plAleatorio.Enabled = plTocar.Enabled = dentro && aberta.Faixas.Count > 0;
+        }
+
         abas[AbaFila].Text = Musica.Fila.Count > 0 ? "Fila (" + Musica.Fila.Count + ")" : "Fila";
-        abas[AbaFila].Width = TextRenderer.MeasureText(abas[AbaFila].Text, Tema.Aba).Width + 28;
-        abas[AbaFavoritas].Left = abas[AbaFila].Right;
+        int x = abas[0].Left;
+        foreach (BotaoAba b in abas)
+        {
+            b.Width = TextRenderer.MeasureText(b.Text, Tema.Aba).Width + 28;
+            b.Left = x;
+            x += b.Width;
+        }
     }
 
     void TocarItem(int i)
@@ -14994,6 +15468,8 @@ class JanelaMusica : Form
         if (i < 0 || i >= l.Count) return;
         if (aba == AbaFila) Musica.Tocar(i);
         else if (aba == AbaFavoritas) Musica.TocarLista(Musica.Favoritas, i);
+        else if (VendoPlaylists) AbrirPlaylist(Musica.Playlists[i]);
+        else if (aba == AbaPlaylists) Musica.TocarPlaylist(aberta, i, false);
         else if (resultadosSaoLista) Musica.TocarLista(resultados, i);
         else Musica.TocarAgora(resultados[i]);
     }
@@ -15005,6 +15481,7 @@ class JanelaMusica : Form
         int i = lista.SelectedIndex;
         List<Faixa> l = ListaDaAba();
         if (i < 0 || i >= l.Count) { e.Cancel = true; return; }
+        if (VendoPlaylists) { MenuDaPlaylist(m, Musica.Playlists[i]); return; }
         Faixa f = l[i];
         ToolStripMenuItem tocar = new ToolStripMenuItem("Tocar agora");
         tocar.Font = Tema.Negrito;
@@ -15018,13 +15495,44 @@ class JanelaMusica : Form
         m.Items.Add("Tocar o mix desta música", null, delegate { Musica.TocarAgora(f); });
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add(Musica.EhFavorita(f.Id) ? "Tirar das favoritas" : "Favoritar", null, delegate { Musica.AlternarFavorita(f); });
+        m.Items.Add(SubmenuPlaylists(f, m));
         m.Items.Add("Copiar link", null, delegate { try { Clipboard.SetText(f.Link); } catch { } });
         if (aba == AbaFila)
         {
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Tirar da fila (Delete)", null, delegate { Musica.Remover(i); });
+            m.Items.Add("Salvar a fila como playlist…", null, delegate { SalvarFilaComoPlaylist(); });
             m.Items.Add("Limpar a fila", null, delegate { Musica.LimparFila(); });
         }
+        if (aba == AbaPlaylists && aberta != null)
+        {
+            Playlist p = aberta;
+            m.Items.Add(new ToolStripSeparator());
+            ToolStripItem subir = m.Items.Add("Subir", null, delegate { Musica.MoverNaPlaylist(p, i, i - 1); lista.SelectedIndex = i - 1; });
+            subir.Enabled = i > 0;
+            ToolStripItem descer = m.Items.Add("Descer", null, delegate { Musica.MoverNaPlaylist(p, i, i + 1); lista.SelectedIndex = i + 1; });
+            descer.Enabled = i < p.Faixas.Count - 1;
+            m.Items.Add("Tirar da playlist (Delete)", null, delegate { Musica.TirarDaPlaylist(p, f.Id); });
+        }
+    }
+
+    void MenuDaPlaylist(ContextMenuStrip m, Playlist p)
+    {
+        bool tem = p.Faixas.Count > 0;
+        ToolStripMenuItem abrir = new ToolStripMenuItem("Abrir");
+        abrir.Font = Tema.Negrito;
+        abrir.Click += delegate { AbrirPlaylist(p); };
+        m.Items.Add(abrir);
+        m.Items.Add("Tocar", null, delegate { Musica.TocarPlaylist(p, 0, false); }).Enabled = tem;
+        m.Items.Add("Tocar em ordem aleatória", null, delegate { Musica.TocarPlaylist(p, 0, true); }).Enabled = tem;
+        m.Items.Add("Adicionar tudo à fila", null, delegate
+        {
+            foreach (Faixa f in p.Faixas) Musica.Adicionar(f);
+            Mensagem((p.Faixas.Count == 1 ? "1 música" : p.Faixas.Count + " músicas") + " de “" + p.Nome + "” na fila");
+        }).Enabled = tem;
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Renomear…", null, delegate { RenomearPlaylist(p); });
+        m.Items.Add("Apagar playlist…", null, delegate { ApagarPlaylist(p); });
     }
 
     // ---- Busca ----
@@ -15162,6 +15670,9 @@ class JanelaMusica : Form
         if (k == Keys.Enter && lista.Focused && lista.SelectedIndex >= 0) { TocarItem(lista.SelectedIndex); return true; }
         if (k == Keys.Space && !busca.Focused) { Musica.PausarOuContinuar(); return true; }
         if (k == Keys.Delete && lista.Focused && aba == AbaFila && lista.SelectedIndex >= 0) { Musica.Remover(lista.SelectedIndex); return true; }
+        if (k == Keys.Delete && lista.Focused && aba == AbaPlaylists && aberta != null && lista.SelectedIndex >= 0 && lista.SelectedIndex < aberta.Faixas.Count)
+        { Musica.TirarDaPlaylist(aberta, aberta.Faixas[lista.SelectedIndex].Id); return true; }
+        if (k == Keys.Back && !busca.Focused && aba == AbaPlaylists && aberta != null) { AbrirPlaylist(null); return true; }
         if (k == (Keys.Control | Keys.Right)) { Musica.Proxima(); return true; }
         if (k == (Keys.Control | Keys.Left)) { Musica.Anterior(); return true; }
         if (k == (Keys.Control | Keys.Up)) { Musica.DefinirVolume(Musica.Volume + 5); Atualizar(); Musica.SalvarEstado(); return true; }

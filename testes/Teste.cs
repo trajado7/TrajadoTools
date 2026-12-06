@@ -737,6 +737,53 @@ static class Teste
         Ok(TeclasMidia.Pegar(), "teclas de midia ficam com o player depois de pausar");
         Musica.Remover(0);
         Ok(Musica.Indice == 0 && !Musica.Tocando, "tirar a pausada da fila nao toca a proxima sozinha");
+
+        // Playlists (v2.7)
+        PedirNome.Resposta = delegate(string q) { return "Treino"; };
+        Playlist pl = jm.NovaPlaylist(null);
+        Ok(pl != null && Musica.Playlists.Count == 1 && pl.Nome == "Treino", "nova playlist");
+        string perguntas = "";
+        int vez = 0;
+        PedirNome.Resposta = delegate(string q) { perguntas += q + "\n"; return vez++ == 0 ? "  treino " : null; };
+        Ok(jm.NovaPlaylist(null) == null && perguntas.Contains("Já existe") && Musica.Playlists.Count == 1, "nome repetido pede outro, e cancelar nao cria");
+        Ok(Musica.AdicionarNaPlaylist(pl, mix[0]) && Musica.AdicionarNaPlaylist(pl, mix[1]) && !Musica.AdicionarNaPlaylist(pl, mix[0]) && pl.Faixas.Count == 2, "adiciona sem repetir");
+        jm.MostrarAba(JanelaMusica.AbaPlaylists);
+        Pausa(500);
+        Ok(jm.Lista.Items.Count == 1 && jm.PlaylistAberta == null, "aba Playlists mostra as playlists");
+        FotoForm(jm, Path.Combine(saida, "musica-playlists.png"));
+        jm.AbrirPlaylist(pl);
+        Pausa(800);
+        Ok(jm.Lista.Items.Count == 2 && jm.PlaylistAberta == pl, "abrir mostra as musicas dela");
+        FotoForm(jm, Path.Combine(saida, "musica-playlist-aberta.png"));
+        Musica.MoverNaPlaylist(pl, 1, 0);
+        Ok(pl.Faixas[0].Id == mix[1].Id && pl.Faixas[1].Id == mix[0].Id, "subir musica na playlist");
+        PedirNome.Resposta = delegate(string q) { return "Fila salva"; };
+        int naFila = Musica.Fila.Count;
+        jm.SalvarFilaComoPlaylist();
+        Playlist pf = Musica.AcharPlaylist("FILA SALVA");
+        Ok(pf != null && pf.Faixas.Count > 0 && pf.Faixas.Count <= naFila, "salvar a fila como playlist (" + (pf != null ? pf.Faixas.Count : 0) + " de " + naFila + ")");
+        Musica.TocarPlaylist(pl, 1, false);
+        Ok(Esperar(delegate { return Musica.Tocando && Musica.Indice == 1 && Musica.Atual.Id == pl.Faixas[1].Id && Musica.Fila[0].Id == pl.Faixas[0].Id; }, 30000), "tocar a playlist vira a fila");
+        string erroPl;
+        Ok(Musica.RenomearPlaylist(pl, "Academia", out erroPl) && !Musica.RenomearPlaylist(pl, "fila salva", out erroPl), "renomear (sem repetir nome): " + erroPl);
+        Musica.TirarDaPlaylist(pl, mix[0].Id);
+        Ok(pl.Faixas.Count == 1, "tirar da playlist");
+        jm.AbrirPlaylist(null);
+        typeof(Musica).GetMethod("LerPlaylists", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, null);
+        Ok(Musica.Playlists.Count == 2 && Musica.Playlists[0].Nome == "Academia" && Musica.Playlists[0].Faixas.Count == 1 &&
+           Musica.Playlists[0].Faixas[0].Titulo == mix[1].Titulo && Musica.Playlists[1].Faixas.Count == pf.Faixas.Count, "playlists gravadas no disco");
+        Musica.ApagarPlaylist(Musica.AcharPlaylist("Fila salva"));
+        Pausa(300);
+        Ok(Musica.Playlists.Count == 1 && jm.Lista.Items.Count == 1, "apagar playlist");
+        PedirNome.Resposta = null;
+        Form caixaNome = (Form)typeof(PedirNome).GetConstructors(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)[0]
+            .Invoke(new object[] { "Nova playlist", "Treino", "Criar", "Já existe uma playlist chamada “Treino”." });
+        caixaNome.StartPosition = FormStartPosition.Manual;
+        caixaNome.Location = new Point(jm.Left + 60, jm.Top + 200);
+        caixaNome.Show(jm);
+        Pausa(400);
+        FotoForm(caixaNome, Path.Combine(saida, "musica-nova-playlist.png"));
+        caixaNome.Close();
         Musica.Encerrar();
         string ini = File.ReadAllText(Path.Combine(Musica.PastaDados, "musica.ini"));
         Ok(ini.Contains("Volume=0") && File.Exists(Path.Combine(Musica.PastaDados, "musica-fila.txt")), "estado salvo");
