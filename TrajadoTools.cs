@@ -13663,6 +13663,42 @@ class Reproducao
         if (thread != null && thread != Thread.CurrentThread) thread.Join(2000);
     }
 
+    public volatile bool SaidaAberta;   // falso enquanto pausado (o teste confere)
+
+    static IntPtr AbrirSaida(AutoResetEvent evento, IntPtr[] hdrs, IntPtr[] dados, int tamHdr)
+    {
+        FormatoOnda fmt = new FormatoOnda();
+        fmt.wFormatTag = 1; fmt.nChannels = 2; fmt.nSamplesPerSec = Taxa; fmt.nAvgBytesPerSec = PorSegundo;
+        fmt.nBlockAlign = 4; fmt.wBitsPerSample = 16;
+        IntPtr wo;
+        int mm = waveOutOpen(out wo, 0xFFFFFFFF, ref fmt, evento.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, 0x50000);   // CALLBACK_EVENT
+        if (mm != 0) throw new Exception("a saída de som não abriu (erro " + mm + ")");
+        for (int i = 0; i < hdrs.Length; i++)
+        {
+            CabecalhoOnda h = new CabecalhoOnda();
+            h.lpData = dados[i];
+            h.dwBufferLength = Pedaco;
+            Marshal.StructureToPtr(h, hdrs[i], false);
+            waveOutPrepareHeader(wo, hdrs[i], tamHdr);
+        }
+        return wo;
+    }
+
+    static void FecharSaida(IntPtr wo, IntPtr[] hdrs, int tamHdr)
+    {
+        waveOutReset(wo);
+        for (int i = 0; i < hdrs.Length; i++) if (hdrs[i] != IntPtr.Zero) waveOutUnprepareHeader(wo, hdrs[i], tamHdr);
+        waveOutClose(wo);
+    }
+
+    static long PosicaoBytes(IntPtr wo)
+    {
+        TempoMm t = new TempoMm();
+        t.wType = 4;   // TIME_BYTES
+        if (waveOutGetPosition(wo, ref t, Marshal.SizeOf(typeof(TempoMm))) == 0 && t.wType == 4) return (uint)t.u;
+        return -1;
+    }
+
     void AplicarVolume(byte[] b)
     {
         int v = Volume;
@@ -13741,63 +13777,84 @@ class Reproducao
             leitor.Priority = ThreadPriority.AboveNormal;
             leitor.Start();
 
-            FormatoOnda fmt = new FormatoOnda();
-            fmt.wFormatTag = 1; fmt.nChannels = 2; fmt.nSamplesPerSec = Taxa; fmt.nAvgBytesPerSec = PorSegundo;
-            fmt.nBlockAlign = 4; fmt.wBitsPerSample = 16;
-            int mm = waveOutOpen(out wo, 0xFFFFFFFF, ref fmt, evento.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, 0x50000);   // CALLBACK_EVENT
-            if (mm != 0) { wo = IntPtr.Zero; throw new Exception("a saída de som não abriu (erro " + mm + ")"); }
             for (int i = 0; i < Buffers; i++)
             {
                 dados[i] = Marshal.AllocHGlobal(Pedaco);
                 hdrs[i] = Marshal.AllocHGlobal(tamHdr);
-                CabecalhoOnda h = new CabecalhoOnda();
-                h.lpData = dados[i];
-                h.dwBufferLength = Pedaco;
-                Marshal.StructureToPtr(h, hdrs[i], false);
-                waveOutPrepareHeader(wo, hdrs[i], tamHdr);
             }
 
-            bool pausadoAplicado = false, semDados = false;
-            if (Pausado) { waveOutPause(wo); pausadoAplicado = true; }
+            // Pausado = saida de som FECHADA. Antes o waveOutPause deixava a saida aberta com
+            // 320 ms na placa, e trocar o dispositivo de saida no Windows migrava o som e
+            // voltava a tocar sozinho (o mapeador ignora a pausa). Fechada, nao ha o que migrar,
+            // e o fone fica livre enquanto pausa.
+            long jaTocados = 0;        // bytes tocados nas aberturas anteriores
+            long escritos = 0;         // bytes entregues a placa nesta abertura
+            List<byte[]> ultimos = new List<byte[]>();      // os ultimos pedacos entregues (na ordem)
+            Queue<byte[]> antes = new Queue<byte[]>();      // o que ficou na placa ao pausar: toca primeiro ao voltar
+            bool semDados = false;
             while (!parar)
             {
                 bool pausar = Pausado;
-                if (pausar != pausadoAplicado)
+                if (pausar && wo != IntPtr.Zero)
                 {
-                    if (pausar) waveOutPause(wo); else waveOutRestart(wo);
-                    pausadoAplicado = pausar;
+                    long tocou = PosicaoBytes(wo);
+                    if (tocou < 0) tocou = escritos;
+                    // o que estava na placa e nao tocou volta para a frente da fila, ja com volume
+                    long falta = Math.Max(0, escritos - tocou);
+                    List<byte[]> volta = new List<byte[]>();
+                    for (int k = ultimos.Count - 1; k >= 0 && falta > 0; k--)
+                    {
+                        byte[] u = ultimos[k];
+                        if (u.Length <= falta) { volta.Insert(0, u); falta -= u.Length; }
+                        else { byte[] parte = new byte[falta]; Array.Copy(u, u.Length - falta, parte, 0, falta); volta.Insert(0, parte); falta = 0; }
+                    }
+                    foreach (byte[] a in antes) volta.Add(a);
+                    antes = new Queue<byte[]>(volta);
+                    jaTocados += Math.Min(tocou, escritos);
+                    FecharSaida(wo, hdrs, tamHdr);
+                    wo = IntPtr.Zero;
+                    SaidaAberta = false;
+                    escritos = 0;
+                    ultimos.Clear();
+                }
+                if (pausar) { tocadosMs = (int)(jaTocados / (PorSegundo / 1000)); Thread.Sleep(30); continue; }
+                if (wo == IntPtr.Zero)
+                {
+                    wo = AbrirSaida(evento, hdrs, dados, tamHdr);
+                    SaidaAberta = true;
                 }
                 bool algumNaFila = false;
                 for (int i = 0; i < Buffers; i++)
                 {
                     if ((Marshal.ReadInt32(hdrs[i], offFlags) & 0x10) != 0) { algumNaFila = true; continue; }   // WHDR_INQUEUE
-                    if (semDados) continue;
                     byte[] b;
-                    if (!fila.TryTake(out b)) { if (fila.IsCompleted) semDados = true; continue; }
-                    AplicarVolume(b);
+                    if (antes.Count > 0) b = antes.Dequeue();
+                    else
+                    {
+                        if (semDados) continue;
+                        if (!fila.TryTake(out b)) { if (fila.IsCompleted) semDados = true; continue; }
+                        AplicarVolume(b);
+                    }
                     Marshal.Copy(b, 0, dados[i], b.Length);
                     Marshal.WriteInt32(hdrs[i], offTam, b.Length);
-                    mm = waveOutWrite(wo, hdrs[i], tamHdr);
+                    int mm = waveOutWrite(wo, hdrs[i], tamHdr);
                     if (mm != 0) throw new Exception("a saída de som parou (erro " + mm + ")");
+                    escritos += b.Length;
+                    ultimos.Add(b);
+                    if (ultimos.Count > Buffers + 1) ultimos.RemoveAt(0);
                     algumNaFila = true;
                 }
-                TempoMm t = new TempoMm();
-                t.wType = 4;   // TIME_BYTES
-                if (waveOutGetPosition(wo, ref t, Marshal.SizeOf(typeof(TempoMm))) == 0 && t.wType == 4)
-                    tocadosMs = (int)((uint)t.u / (PorSegundo / 1000));
-                if (semDados && !algumNaFila) { chegouAoFim = true; break; }
+                long pos = PosicaoBytes(wo);
+                if (pos >= 0) tocadosMs = (int)((jaTocados + pos) / (PorSegundo / 1000));
+                if (semDados && !algumNaFila && antes.Count == 0) { chegouAoFim = true; break; }
                 evento.WaitOne(20);
             }
         }
         catch (Exception ex) { falha = ex.Message; }
         finally
         {
-            if (wo != IntPtr.Zero)
-            {
-                waveOutReset(wo);
-                for (int i = 0; i < Buffers; i++) if (hdrs[i] != IntPtr.Zero) waveOutUnprepareHeader(wo, hdrs[i], tamHdr);
-                waveOutClose(wo);
-            }
+            if (wo != IntPtr.Zero) FecharSaida(wo, hdrs, tamHdr);
+            SaidaAberta = false;
             for (int i = 0; i < Buffers; i++)
             {
                 if (hdrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(hdrs[i]);

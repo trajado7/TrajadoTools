@@ -661,9 +661,15 @@ static class Teste
         double pa = rp.Posicao;
         Pausa(1000);
         Ok(Math.Abs(rp.Posicao - pa) < 0.05, "pausado nao anda");
+        Ok(!rp.SaidaAberta, "pausado fecha a saida de som (trocar o dispositivo no Windows nao faz voltar a tocar)");
         rp.Pausado = false;
         Pausa(1000);
-        Ok(rp.Posicao > pa + 0.6, "continuou depois de pausar");
+        Console.WriteLine("pausou em " + pa.ToString("0.00") + ", 1 s depois de continuar: " + rp.Posicao.ToString("0.00"));
+        Ok(rp.SaidaAberta, "continuar abre a saida de novo");
+        Ok(rp.Posicao > pa + 0.6 && rp.Posicao < pa + 1.2, "continuou do mesmo ponto, sem pular");
+        rp.Pausado = true; Pausa(100); rp.Pausado = false; Pausa(100); rp.Pausado = true; Pausa(100); rp.Pausado = false;
+        Pausa(500);
+        Ok(rp.SaidaAberta && falhou == null, "pausar e continuar rapido nao quebra");
         rp.Parar();
         Ok(!terminou && falhou == null, "parou sem erro");
         int dur = rp.DuracaoMs;
