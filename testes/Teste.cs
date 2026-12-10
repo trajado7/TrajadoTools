@@ -589,6 +589,28 @@ static class Teste
         Ok((bool)Json.Ir(j, "b.c") && Json.Ir(j, "b.d") == null && Json.Ir(j, "b.x") == null, "json caminho");
         Ok(Json.Aspas("a\"b\\c\n") == "\"a\\\"b\\\\c\\u000a\"", "json aspas");
 
+        // v2.7.1: video +18 troca pela faixa do YouTube Music
+        Ok(YtMusica.LimparTitulo("XXXTENTACION - Fuck Love (Audio) (feat. Trippie Redd)") == "XXXTENTACION - Fuck Love", "limpa o titulo (parenteses)");
+        Ok(YtMusica.LimparTitulo("Matuê - Quer Voar ft. Teto [Official Video]") == "Matuê - Quer Voar", "limpa o titulo (ft. e colchetes)");
+        Ok(YtMusica.Normal("Matuê – Quer Voar!") == "matue quer voar", "normaliza sem acento");
+        Ok(YtDlp.TravaDeIdade("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate") && !YtDlp.TravaDeIdade("Sign in to confirm you're not a bot") && !YtDlp.TravaDeIdade(null), "reconhece a trava de idade");
+        List<Faixa> cand = new List<Faixa>();
+        foreach (string[] c in new[] { new[] { "aaaaaaaaaaa", "Love", "2:40" }, new[] { "JcWOSgImiRw", "Fuck Love", "2:46" }, new[] { "8aaoYbPXOPs", "Fuck Love", "2:26" }, new[] { "ccccccccccc", "Riot", "1:44" } })
+        { Faixa x = new Faixa(); x.Id = c[0]; x.Titulo = c[1]; x.Duracao = c[2]; cand.Add(x); }
+        Faixa esc = YtMusica.Escolher("xxxtentacion fuck love", 146, cand, "JcWOSgImiRw");
+        Ok(esc != null && esc.Id == "8aaoYbPXOPs", "escolhe a mesma musica (nao a original, nao \"Love\")");
+        Ok(YtMusica.Escolher("xxxtentacion fuck love", 300, cand, "JcWOSgImiRw") == null, "duracao muito diferente: nao troca");
+        Ok(YtMusica.Escolher("xxxtentacion fuck love", 0, new List<Faixa>(), "x") == null, "sem resultado: nao troca");
+        try
+        {
+            Faixa trav = new Faixa();
+            trav.Id = "JcWOSgImiRw"; trav.Titulo = "XXXTENTACION - Fuck Love (Audio) (feat. Trippie Redd)"; trav.Artista = "XXXTENTACION";
+            Faixa alt = YtMusica.MesmaMusica(trav);
+            Console.WriteLine("versao sem trava: " + (alt == null ? "nenhuma" : alt.Id + " " + alt.Titulo + " " + alt.Duracao));
+            Ok(alt != null && alt.Id != trav.Id && YtMusica.Normal(alt.Titulo).Contains("fuck love"), "acha a faixa sem trava no YouTube Music (internet)");
+        }
+        catch (Exception ex) { Ok(false, "acha a faixa sem trava: " + ex.Message); }
+
         // Faixa
         Faixa f = new Faixa();
         f.LerLinha("Matuê • 333 • 5:24");

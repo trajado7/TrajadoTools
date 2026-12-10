@@ -13211,6 +13211,56 @@ static class YtMusica
         return r;
     }
 
+    // v2.7.1 (10/12/2026): video do YouTube com trava de idade (+18) so toca com
+    // login. A faixa oficial da mesma musica no YouTube Music costuma nao ter a
+    // trava (ex.: "XXXTENTACION - Fuck Love (Audio)" travado, "Fuck Love" livre).
+    // Acha essa faixa: titulo limpo contido na busca e duracao parecida.
+    public static Faixa MesmaMusica(Faixa f)
+    {
+        string titulo = LimparTitulo(f.Titulo);
+        string q = titulo;
+        if (f.Artista.Length > 0 && Normal(titulo).IndexOf(Normal(f.Artista)) < 0) q = f.Artista + " " + titulo;
+        return Escolher(Normal(q), f.Segundos, Buscar(q), f.Id);
+    }
+
+    // Separado da busca para o teste conferir sem internet
+    public static Faixa Escolher(string alvo, int segundos, List<Faixa> candidatas, string idOriginal)
+    {
+        Faixa melhor = null;
+        int maior = 0;
+        foreach (Faixa c in candidatas)
+        {
+            if (c.Id == idOriginal) continue;
+            string t = Normal(LimparTitulo(c.Titulo));
+            if (t.Length < 3 || (" " + alvo + " ").IndexOf(" " + t + " ") < 0) continue;   // palavra inteira
+            int s = c.Segundos;
+            if (segundos > 0 && s > 0 && Math.Abs(segundos - s) > 25) continue;   // outra versao
+            if (t.Length > maior) { maior = t.Length; melhor = c; }
+        }
+        return melhor;
+    }
+
+    // "XXXTENTACION - Fuck Love (Audio) (feat. Trippie Redd) [Official]" -> "XXXTENTACION - Fuck Love"
+    public static string LimparTitulo(string t)
+    {
+        t = System.Text.RegularExpressions.Regex.Replace(t ?? "", @"\s*[\(\[][^\)\]]*[\)\]]", " ");
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"\s+(feat\.?|ft\.?|part\.?)\s.*$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return t.Trim();
+    }
+
+    // minusculas, sem acento, so letras e numeros separados por um espaco
+    public static string Normal(string s)
+    {
+        StringBuilder b = new StringBuilder();
+        foreach (char c in (s ?? "").Normalize(NormalizationForm.FormD))
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark) continue;
+            if (char.IsLetterOrDigit(c)) b.Append(char.ToLowerInvariant(c));
+            else if (b.Length > 0 && b[b.Length - 1] != ' ') b.Append(' ');
+        }
+        return b.ToString().Trim();
+    }
+
     // Busca no YouTube normal (versoes ao vivo, covers, remixes, mixes de
     // funk...), so videos com duracao: transmissao ao vivo nunca termina de baixar
     public static List<Faixa> BuscarYoutube(string q)
@@ -13428,6 +13478,14 @@ static class YtDlp
         if (pronto != null) return pronto;
         erro = err.Length > 0 ? err : "o yt-dlp saiu com erro " + r;
         return null;
+    }
+
+    // "Sign in to confirm your age" / "age-restricted": o video e +18 no YouTube
+    public static bool TravaDeIdade(string erro)
+    {
+        if (string.IsNullOrEmpty(erro)) return false;
+        string e = erro.ToLowerInvariant();
+        return e.Contains("confirm your age") || e.Contains("age-restricted") || e.Contains("age restricted") || e.Contains("inappropriate for some users");
     }
 
     // Reserva da busca, se a API do YouTube Music mudar
@@ -14101,6 +14159,9 @@ static class Musica
         {
             string pronto = YtDlp.NoCache(PastaCache, f.Id);
             if (pronto != null) return pronto;
+            string trocada;
+            lock (semTrava) semTrava.TryGetValue(f.Id, out trocada);
+            if (trocada != null && (pronto = YtDlp.NoCache(PastaCache, trocada)) != null) return pronto;
             ManualResetEvent ev;
             bool meu = false;
             lock (baixando)
@@ -14109,7 +14170,12 @@ static class Musica
             }
             if (meu)
             {
-                try { return YtDlp.BaixarAudio(f, PastaCache, cancelar, out erro); }
+                try
+                {
+                    string arq = YtDlp.BaixarAudio(f, PastaCache, cancelar, out erro);
+                    if (arq == null && YtDlp.TravaDeIdade(erro) && !cancelar()) arq = VersaoSemTrava(f, cancelar, ref erro);
+                    return arq;
+                }
                 finally
                 {
                     lock (baixando) baixando.Remove(f.Id);
@@ -14121,6 +14187,33 @@ static class Musica
             if (cancelar()) { erro = "cancelado"; return null; }
             // o outro download terminou: confere o cache de novo (e baixa se ele falhou)
         }
+    }
+
+    // id do video +18 -> id da faixa do YouTube Music que tocou no lugar (so nesta sessao)
+    static readonly Dictionary<string, string> semTrava = new Dictionary<string, string>();
+
+    // Nao tenta furar a trava: toca a faixa oficial da mesma musica, que nao tem trava.
+    static string VersaoSemTrava(Faixa f, Func<bool> cancelar, ref string erro)
+    {
+        try
+        {
+            Faixa alt = YtMusica.MesmaMusica(f);
+            if (alt != null && !cancelar())
+            {
+                string e2;
+                string arq = YtDlp.BaixarAudio(alt, PastaCache, cancelar, out e2);
+                if (arq != null)
+                {
+                    lock (semTrava) semTrava[f.Id] = alt.Id;
+                    App.Log("musica: “" + f.Titulo + "” é +18 no YouTube; tocando a faixa do YouTube Music “" + alt.Titulo + "” (" + alt.Id + ")");
+                    return arq;
+                }
+            }
+        }
+        catch (Exception ex) { App.Log("musica: procurar versão sem trava falhou: " + ex.Message); }
+        if (cancelar()) { erro = "cancelado"; return null; }
+        erro = "essa versão é +18 no YouTube e só toca com login. Procure a música na aba Músicas.";
+        return null;
     }
 
     // Deixa a proxima musica baixada: a troca de faixa fica instantanea
