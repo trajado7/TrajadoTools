@@ -1433,6 +1433,7 @@ class Nucleo : NativeWindow, IDisposable
     IntPtr alvoMensagens;   // janela deste objeto, lida pela thread do gancho
     Nativo.HookProc proc;   // guardado para o coletor de lixo nao apagar
     int teclaEngolida;      // tecla escondida do Windows ate ser solta
+    bool botaoMudoNoPlayer; // o botao do volume foi apertado e vai para o player (so a thread do gancho mexe)
     Thread threadGancho;
     uint idThreadGancho;
 
@@ -1532,6 +1533,33 @@ class Nucleo : NativeWindow, IDisposable
                 Nativo.PostMessage(alvoMensagens, WM_ACAO, new IntPtr(1000 + vk), IntPtr.Zero);
                 teclaEngolida = vk;
                 return new IntPtr(1);
+            }
+
+            // Botao de volume que gira (teclado MECHLANDS M75 e parecidos), v2.8:
+            // com musica TOCANDO no player, girar muda o volume da musica, nao o
+            // do Windows. Pausada, ou girando com Ctrl apertado, volta a ser o
+            // volume normal do Windows (o jogo e o resto do PC).
+            if (desce && (vk == 0xAE || vk == 0xAF) && !Gravando && TeclasMidia.Tocando && !Apertada(0x11))
+            {
+                Nativo.PostMessage(alvoMensagens, WM_ACAO, new IntPtr(1000 + vk), IntPtr.Zero);
+                teclaEngolida = vk;
+                return new IntPtr(1);
+            }
+
+            // Apertar o botao (0xAD, que o Windows trata como "mudo"): vale com o
+            // player em uso, tocando ou pausado ha pouco, como as teclas de midia.
+            // A janela decide pelo tempo: um clique pausa/continua, dois passam a
+            // musica, segurar deixa a musica muda. Por isso o "soltar" tambem vai.
+            if (vk == 0xAD)
+            {
+                if (desce && !botaoMudoNoPlayer && !Gravando && TeclasMidia.Pegar() && !Apertada(0x11))
+                    botaoMudoNoPlayer = true;
+                if (botaoMudoNoPlayer)
+                {
+                    Nativo.PostMessage(alvoMensagens, WM_ACAO, new IntPtr((desce ? 1000 : 2000) + 0xAD), IntPtr.Zero);
+                    if (!desce) botaoMudoNoPlayer = false;
+                    return new IntPtr(1);
+                }
             }
 
             if (desce && !EhModificador(vk))
@@ -5873,6 +5901,100 @@ class App : ApplicationContext
         }
     }
 
+    // Cada clique do botao que gira: 2%, igual ao Windows. O arquivo com o
+    // volume so e gravado quando o botao para de girar (girar rapido manda
+    // dezenas de cliques por segundo).
+    System.Windows.Forms.Timer salvarVolume;
+    int volumeAntesDoMudo = 70;
+
+    // Apertar o botao do volume (pedido do dono, 20/12/2026):
+    //   um clique     -> pausa / continua
+    //   dois cliques  -> proxima musica
+    //   segurar       -> musica muda / volta o som
+    // O clique so vira "um clique" depois de 300 ms sem o segundo; segurar e
+    // passar de 500 ms apertado. Repeticao do "apertou" enquanto segura e ignorada.
+    const int MsSegurar = 500, MsDoisCliques = 300;
+    System.Windows.Forms.Timer timerSegurar, timerClique;
+    bool botaoApertado, botaoSegurou;
+    int cliquesDoBotao;
+
+    void BotaoDoVolume(bool desce)
+    {
+        if (timerSegurar == null)
+        {
+            timerSegurar = new System.Windows.Forms.Timer();
+            timerSegurar.Interval = MsSegurar;
+            timerSegurar.Tick += delegate
+            {
+                timerSegurar.Stop();
+                if (!botaoApertado) return;
+                botaoSegurou = true;
+                cliquesDoBotao = 0;
+                timerClique.Stop();
+                GirouVolume(0);
+            };
+            timerClique = new System.Windows.Forms.Timer();
+            timerClique.Interval = MsDoisCliques;
+            timerClique.Tick += delegate
+            {
+                timerClique.Stop();
+                int n = cliquesDoBotao;
+                cliquesDoBotao = 0;
+                if (n == 1) TeclaDeMidia(0xB3);   // tocar / pausar, com o aviso de sempre
+            };
+        }
+
+        if (desce)
+        {
+            if (botaoApertado) return;   // repeticao de quem esta segurando
+            botaoApertado = true;
+            botaoSegurou = false;
+            timerClique.Stop();          // o segundo clique pode virar "segurar"
+            timerSegurar.Stop();
+            timerSegurar.Start();
+            return;
+        }
+
+        bool estavaApertado = botaoApertado;
+        botaoApertado = false;
+        timerSegurar.Stop();
+        if (!estavaApertado || botaoSegurou) return;
+
+        cliquesDoBotao++;
+        if (cliquesDoBotao >= 2)
+        {
+            cliquesDoBotao = 0;
+            TeclaDeMidia(0xB0);   // proxima
+            return;
+        }
+        timerClique.Stop();
+        timerClique.Start();
+    }
+
+    // passo 0 = apertou o botao: musica muda, e apertar de novo volta ao volume de antes
+    void GirouVolume(int passo)
+    {
+        if (passo == 0)
+        {
+            if (Musica.Volume > 0) { volumeAntesDoMudo = Musica.Volume; Musica.DefinirVolume(0); }
+            else Musica.DefinirVolume(Math.Max(10, volumeAntesDoMudo));
+        }
+        else Musica.DefinirVolume(Musica.Volume + passo);
+        JanelaMusica j = JanelaMusica.Atual;
+        if (j != null && !j.IsDisposed) j.SincronizarVolume();
+        if (!JanelaMusicaNaFrente)
+            Aviso.Atualizar("♪ Volume da música", Musica.Volume == 0 ? "mudo" : Musica.Volume + "%", Tema.Destaque);
+
+        if (salvarVolume == null)
+        {
+            salvarVolume = new System.Windows.Forms.Timer();
+            salvarVolume.Interval = 1500;
+            salvarVolume.Tick += delegate { salvarVolume.Stop(); Musica.SalvarEstado(); };
+        }
+        salvarVolume.Stop();
+        salvarVolume.Start();
+    }
+
     // O nome da musica aparece ao passar o mouse no icone perto do relogio
     void MusicaMudou()
     {
@@ -6117,6 +6239,9 @@ class App : ApplicationContext
             case Config.AbrirMusica:    AlternarMusica(); break;
             default:
                 if (acao >= 1000 + 0xB0 && acao <= 1000 + 0xB3) TeclaDeMidia(acao - 1000);
+                else if (acao == 1000 + 0xAE || acao == 1000 + 0xAF) GirouVolume(acao - 1000 == 0xAF ? 2 : -2);
+                else if (acao == 1000 + 0xAD) BotaoDoVolume(true);
+                else if (acao == 2000 + 0xAD) BotaoDoVolume(false);
                 break;
         }
     }
@@ -11320,7 +11445,8 @@ class Indicador : Form
 class Aviso : Form
 {
     static Aviso atual;
-    readonly string titulo, texto;
+    readonly string titulo;
+    string texto;
     readonly Color cor;
     readonly Timer fim;
 
@@ -11389,6 +11515,25 @@ class Aviso : Form
             a.fim.Start();
         }
         catch (Exception ex) { App.Log("Erro ao mostrar aviso: " + ex.Message); }
+    }
+
+    // Mesmo aviso ja na tela (o volume girando no botao do teclado): so troca o
+    // texto e conta o tempo de novo, em vez de fechar e abrir uma janela a cada clique
+    public static void Atualizar(string titulo, string texto, Color cor)
+    {
+        try
+        {
+            if (atual != null && !atual.IsDisposed && atual.titulo == titulo)
+            {
+                atual.texto = texto ?? "";
+                atual.Invalidate();
+                atual.fim.Stop();
+                atual.fim.Start();
+                return;
+            }
+        }
+        catch { }
+        Mostrar(titulo, texto, cor);
     }
 }
 
@@ -15718,6 +15863,13 @@ class JanelaMusica : Form
     void AtualizarVolume()
     {
         bVolume.Text = Musica.Volume == 0 ? GMudo : GVolume;
+    }
+
+    // O volume mudou por fora (botao que gira no teclado): a barra acompanha
+    public void SincronizarVolume()
+    {
+        volume.Valor = Musica.Volume;
+        AtualizarVolume();
     }
 
     void Atualizar()
