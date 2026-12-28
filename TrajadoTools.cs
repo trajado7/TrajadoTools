@@ -4346,7 +4346,7 @@ class Janela : Form
 // ---------------------------------------------------------------------
 // 8b. EDITOR DE IMAGEM: abre em tela cheia a partir do historico
 // ---------------------------------------------------------------------
-enum Ferramenta { Mover, Lapis, Marca, Borracha, Borrar, BorrarArea, Seta, Retangulo, Texto, Recortar }
+enum Ferramenta { Mover, Lapis, Marca, Borracha, Borrar, BorrarArea, Seta, Retangulo, Elipse, Texto, Recortar }
 
 // Os pixels e o desfazer, sem nada de tela: da para testar sem abrir janela.
 // Tudo e desenhado direto na imagem, entao o que foi borrado ou apagado deixa
@@ -4395,6 +4395,8 @@ class Quadro : IDisposable
     public bool PodeDesfazer { get { return desfazer.Count > 0; } }
     public bool PodeRefazer  { get { return refazer.Count > 0; } }
     public void MarcarSalvo() { versaoSalva = versao; }
+    public int  Versao { get { return versao; } }
+    public void EsquecerRefazer() { Soltar(refazer); }
     Rectangle Limites { get { return new Rectangle(0, 0, Imagem.Width, Imagem.Height); } }
 
     static Bitmap NovaCopia(Image img)
@@ -4773,6 +4775,718 @@ class Quadro : IDisposable
     }
 }
 
+// ---- Objetos do editor ----
+// Texto, imagem por cima, rabisco, seta, forma e borrao ficam soltos por cima
+// da imagem de fundo ate copiar ou salvar: da para pegar de novo, mover,
+// mudar o tamanho, recortar e trocar a cor quantas vezes quiser.
+static class Geo
+{
+    public static float Distancia(PointF a, PointF b)
+    {
+        float x = a.X - b.X, y = a.Y - b.Y;
+        return (float)Math.Sqrt(x * x + y * y);
+    }
+
+    public static float DistSegmento(PointF p, PointF a, PointF b)
+    {
+        float vx = b.X - a.X, vy = b.Y - a.Y;
+        float l = vx * vx + vy * vy;
+        if (l < 0.0001f) return Distancia(p, a);
+        float t = Math.Max(0, Math.Min(1, ((p.X - a.X) * vx + (p.Y - a.Y) * vy) / l));
+        return Distancia(p, new PointF(a.X + t * vx, a.Y + t * vy));
+    }
+
+    public static float DistLinha(List<PointF> ps, PointF p)
+    {
+        if (ps.Count == 1) return Distancia(p, ps[0]);
+        float m = float.MaxValue;
+        for (int i = 1; i < ps.Count; i++) m = Math.Min(m, DistSegmento(p, ps[i - 1], ps[i]));
+        return m;
+    }
+
+    public static RectangleF Limites(List<PointF> ps, float folga)
+    {
+        float l = ps[0].X, t = ps[0].Y, r = l, b = t;
+        foreach (PointF p in ps)
+        {
+            l = Math.Min(l, p.X); t = Math.Min(t, p.Y);
+            r = Math.Max(r, p.X); b = Math.Max(b, p.Y);
+        }
+        return RectangleF.FromLTRB(l - folga, t - folga, r + folga, b + folga);
+    }
+
+    // 0 a 7 no sentido do relogio a partir do canto de cima a esquerda: os pares sao cantos
+    public static PointF[] Alcas(RectangleF r)
+    {
+        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+        return new[]
+        {
+            new PointF(r.Left, r.Top), new PointF(cx, r.Top), new PointF(r.Right, r.Top), new PointF(r.Right, cy),
+            new PointF(r.Right, r.Bottom), new PointF(cx, r.Bottom), new PointF(r.Left, r.Bottom), new PointF(r.Left, cy)
+        };
+    }
+
+    public static bool Canto(int alca) { return alca >= 0 && alca < 8 && alca % 2 == 0; }
+
+    // Retangulo puxado por uma alca. Canto com proporcao: o canto oposto fica parado.
+    public static RectangleF Puxar(RectangleF r, int alca, PointF p, bool proporcao, float minimo)
+    {
+        if (proporcao && Canto(alca) && r.Width > 0 && r.Height > 0)
+        {
+            PointF a = Alcas(r)[(alca + 4) % 8];
+            float esc = Math.Max(Math.Abs(p.X - a.X) / r.Width, Math.Abs(p.Y - a.Y) / r.Height);
+            esc = Math.Max(esc, minimo / Math.Min(r.Width, r.Height));
+            float w = r.Width * esc, h = r.Height * esc;
+            bool direita = alca == 2 || alca == 4, baixo = alca == 4 || alca == 6;
+            return new RectangleF(direita ? a.X : a.X - w, baixo ? a.Y : a.Y - h, w, h);
+        }
+        float l = r.Left, t = r.Top, d = r.Right, b = r.Bottom;
+        if (alca == 0 || alca == 6 || alca == 7) l = Math.Min(p.X, d - minimo);
+        if (alca == 2 || alca == 3 || alca == 4) d = Math.Max(p.X, l + minimo);
+        if (alca == 0 || alca == 1 || alca == 2) t = Math.Min(p.Y, b - minimo);
+        if (alca == 4 || alca == 5 || alca == 6) b = Math.Max(p.Y, t + minimo);
+        return RectangleF.FromLTRB(l, t, d, b);
+    }
+
+    // Rabisco puxado por um canto: cresce e encolhe sem entortar
+    public static List<PointF> Esticar(List<PointF> ps, float espessura, int alca, PointF p)
+    {
+        RectangleF de = Limites(ps, espessura / 2);
+        RectangleF para = Puxar(de, alca, p, true, espessura + 4);
+        float esc = de.Width > 0 ? para.Width / de.Width : 1;
+        PointF a = Alcas(de)[(alca + 4) % 8];
+        List<PointF> r = new List<PointF>(ps.Count);
+        foreach (PointF q in ps) r.Add(new PointF(a.X + (q.X - a.X) * esc, a.Y + (q.Y - a.Y) * esc));
+        return r;
+    }
+
+    public static GraphicsPath Arredondado(RectangleF r, float raio)
+    {
+        GraphicsPath p = new GraphicsPath();
+        float d = Math.Min(raio * 2, Math.Min(r.Width, r.Height));
+        if (d < 1) { p.AddRectangle(r); return p; }
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
+abstract class Camada
+{
+    public static readonly int[] Todas  = { 0, 2, 4, 6, 1, 3, 5, 7 };   // cantos primeiro: ganham quando o objeto e pequeno
+    public static readonly int[] Cantos = { 0, 2, 4, 6 };
+    public static readonly int[] Pontas = { 8, 9 };
+
+    public abstract string Nome { get; }
+    public abstract RectangleF Moldura { get; }                     // onde ficam as alcas
+    public virtual RectangleF Caixa { get { return Moldura; } }    // tudo o que o desenho ocupa
+    public virtual int[] Alcas { get { return Todas; } }
+    public virtual PointF Alca(int i) { return Geo.Alcas(Moldura)[i]; }
+    public abstract void Desenhar(Graphics g);                      // em coordenadas da imagem
+    public abstract bool Acerta(PointF p, float folga);
+    public abstract void Mover(float dx, float dy);
+    public abstract void Puxar(Camada inicio, int alca, PointF p, bool shift);   // a partir do estado de quando comecou a puxar
+    public virtual Camada Copia() { return (Camada)MemberwiseClone(); }
+}
+
+class CamadaImagem : Camada
+{
+    public Bitmap Origem;          // nunca muda: girar e espelhar criam outra
+    public RectangleF Fonte;       // parte da origem que aparece (o recorte)
+    public RectangleF Destino;     // onde aparece
+    public float Opacidade = 1;
+
+    public CamadaImagem(Bitmap origem, RectangleF destino)
+    {
+        Origem  = origem;
+        Fonte   = new RectangleF(0, 0, origem.Width, origem.Height);
+        Destino = destino;
+    }
+
+    public override string Nome { get { return "Imagem"; } }
+    public override RectangleF Moldura { get { return Destino; } }
+
+    public bool Recortada
+    {
+        get { return Fonte.X > 0.5f || Fonte.Y > 0.5f || Fonte.Right < Origem.Width - 0.5f || Fonte.Bottom < Origem.Height - 0.5f; }
+    }
+
+    public override void Desenhar(Graphics g)
+    {
+        PointF[] d = { Destino.Location, new PointF(Destino.Right, Destino.Top), new PointF(Destino.Left, Destino.Bottom) };
+        PixelOffsetMode antes = g.PixelOffsetMode;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        using (ImageAttributes a = new ImageAttributes())
+        {
+            a.SetWrapMode(WrapMode.TileFlipXY);   // sem isso a beirada escurece
+            if (Opacidade < 0.999f)
+            {
+                ColorMatrix m = new ColorMatrix();
+                m.Matrix33 = Opacidade;
+                a.SetColorMatrix(m);
+            }
+            g.DrawImage(Origem, d, Fonte, GraphicsUnit.Pixel, a);
+        }
+        g.PixelOffsetMode = antes;
+    }
+
+    public override bool Acerta(PointF p, float folga)
+    {
+        RectangleF r = Destino;
+        r.Inflate(folga / 2, folga / 2);
+        return r.Contains(p);
+    }
+
+    public override void Mover(float dx, float dy) { Destino.Offset(dx, dy); }
+
+    // Como no Canva: os cantos mudam o tamanho (Shift deixa esticar) e as laterais recortam
+    public override void Puxar(Camada inicio, int alca, PointF p, bool shift)
+    {
+        CamadaImagem o = (CamadaImagem)inicio;
+        Fonte = o.Fonte;
+        Destino = o.Destino;
+        if (Geo.Canto(alca)) { Destino = Geo.Puxar(o.Destino, alca, p, !shift, 8); return; }
+
+        const float minimo = 8;
+        RectangleF d = o.Destino, f = o.Fonte;
+        float ex = d.Width / f.Width, ey = d.Height / f.Height;
+        switch (alca)
+        {
+            case 7:
+            {
+                float x = Math.Max(d.Left - f.Left * ex, Math.Min(p.X, d.Right - minimo));
+                Fonte   = RectangleF.FromLTRB(Math.Max(0, f.Left + (x - d.Left) / ex), f.Top, f.Right, f.Bottom);
+                Destino = RectangleF.FromLTRB(x, d.Top, d.Right, d.Bottom);
+                break;
+            }
+            case 3:
+            {
+                float x = Math.Min(d.Right + (Origem.Width - f.Right) * ex, Math.Max(p.X, d.Left + minimo));
+                Fonte   = RectangleF.FromLTRB(f.Left, f.Top, Math.Min(Origem.Width, f.Right + (x - d.Right) / ex), f.Bottom);
+                Destino = RectangleF.FromLTRB(d.Left, d.Top, x, d.Bottom);
+                break;
+            }
+            case 1:
+            {
+                float y = Math.Max(d.Top - f.Top * ey, Math.Min(p.Y, d.Bottom - minimo));
+                Fonte   = RectangleF.FromLTRB(f.Left, Math.Max(0, f.Top + (y - d.Top) / ey), f.Right, f.Bottom);
+                Destino = RectangleF.FromLTRB(d.Left, y, d.Right, d.Bottom);
+                break;
+            }
+            case 5:
+            {
+                float y = Math.Min(d.Bottom + (Origem.Height - f.Bottom) * ey, Math.Max(p.Y, d.Top + minimo));
+                Fonte   = RectangleF.FromLTRB(f.Left, f.Top, f.Right, Math.Min(Origem.Height, f.Bottom + (y - d.Bottom) / ey));
+                Destino = RectangleF.FromLTRB(d.Left, d.Top, d.Right, y);
+                break;
+            }
+        }
+    }
+
+    // Gira 90 graus no sentido do relogio, em volta do centro
+    public Bitmap Girar()
+    {
+        Bitmap nova = new Bitmap(Origem);
+        nova.RotateFlip(RotateFlipType.Rotate90FlipNone);
+        int h = Origem.Height;
+        Fonte = new RectangleF(h - Fonte.Bottom, Fonte.X, Fonte.Height, Fonte.Width);
+        float cx = Destino.X + Destino.Width / 2, cy = Destino.Y + Destino.Height / 2;
+        Destino = new RectangleF(cx - Destino.Height / 2, cy - Destino.Width / 2, Destino.Height, Destino.Width);
+        Origem = nova;
+        return nova;
+    }
+
+    public Bitmap Espelhar()
+    {
+        Bitmap nova = new Bitmap(Origem);
+        nova.RotateFlip(RotateFlipType.RotateNoneFlipX);
+        Fonte = new RectangleF(Origem.Width - Fonte.Right, Fonte.Y, Fonte.Width, Fonte.Height);
+        Origem = nova;
+        return nova;
+    }
+
+    // Desfaz o recorte sem mudar o tamanho de quem ja aparece
+    public void MostrarTudo()
+    {
+        float ex = Destino.Width / Fonte.Width, ey = Destino.Height / Fonte.Height;
+        Destino = new RectangleF(Destino.X - Fonte.X * ex, Destino.Y - Fonte.Y * ey, Origem.Width * ex, Origem.Height * ey);
+        Fonte = new RectangleF(0, 0, Origem.Width, Origem.Height);
+    }
+
+    public void TamanhoReal()
+    {
+        float cx = Destino.X + Destino.Width / 2, cy = Destino.Y + Destino.Height / 2;
+        Destino = new RectangleF(cx - Fonte.Width / 2, cy - Fonte.Height / 2, Fonte.Width, Fonte.Height);
+    }
+}
+
+class CamadaTexto : Camada
+{
+    public string Texto = "";
+    public string Familia = "Segoe UI Semibold";
+    public float Tamanho = 40;
+    public FontStyle Estilo = FontStyle.Regular;
+    public Color Cor = Color.White;
+    public Color Fundo = Color.Empty;       // vazio = sem fundo
+    public Color Contorno = Color.Empty;    // vazio = sem contorno
+    public StringAlignment Alinhamento = StringAlignment.Near;
+    public PointF Pos;
+
+    // Medidas guardadas: so mudam quando o texto ou a letra mudam
+    string chave;
+    float[] larguras;
+    float largura, alturaLinha;
+
+    static readonly Dictionary<string, FontFamily> familias = new Dictionary<string, FontFamily>();
+    static Bitmap folha;
+    static Graphics medidor;
+    static StringFormat formato;
+
+    public static FontFamily AcharFamilia(string nome)
+    {
+        FontFamily f;
+        if (familias.TryGetValue(nome, out f)) return f;
+        try { f = new FontFamily(nome); }
+        catch (ArgumentException) { f = new FontFamily(System.Drawing.Text.GenericFontFamilies.SansSerif); }
+        familias[nome] = f;
+        return f;
+    }
+
+    static StringFormat Formato
+    {
+        get
+        {
+            if (formato == null)
+            {
+                formato = (StringFormat)StringFormat.GenericTypographic.Clone();
+                formato.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
+            }
+            return formato;
+        }
+    }
+
+    // Tem fonte que nao vem em todos os estilos (so negrito, por exemplo)
+    public FontStyle EstiloUsado(FontFamily f)
+    {
+        if (f.IsStyleAvailable(Estilo)) return Estilo;
+        FontStyle linhas = Estilo & (FontStyle.Underline | FontStyle.Strikeout);
+        foreach (FontStyle s in new[] { FontStyle.Regular, FontStyle.Bold, FontStyle.Italic, FontStyle.Bold | FontStyle.Italic })
+            if (f.IsStyleAvailable(s | linhas)) return s | linhas;
+        return Estilo;
+    }
+
+    public float Folga { get { return Tamanho * 0.28f; } }
+
+    string[] Linhas() { return (Texto.Length == 0 ? " " : Texto).Replace("\r\n", "\n").Split('\n'); }
+
+    void Medir()
+    {
+        string k = Texto + "\u0001" + Familia + "\u0001" + Tamanho.ToString(CultureInfo.InvariantCulture) + "\u0001" + (int)Estilo;
+        if (k == chave) return;
+        FontFamily f = AcharFamilia(Familia);
+        FontStyle s = EstiloUsado(f);
+        if (medidor == null)
+        {
+            folha = new Bitmap(1, 1);
+            medidor = Graphics.FromImage(folha);
+            medidor.PageUnit = GraphicsUnit.Pixel;
+        }
+        string[] ls = Linhas();
+        float[] w = new float[ls.Length];
+        float maior = 0;
+        using (Font fonte = new Font(f, Tamanho, s, GraphicsUnit.Pixel))
+            for (int i = 0; i < ls.Length; i++)
+            {
+                w[i] = ls[i].Length == 0 ? 0 : medidor.MeasureString(ls[i], fonte, PointF.Empty, Formato).Width;
+                maior = Math.Max(maior, w[i]);
+            }
+        larguras = w;
+        largura = Math.Max(maior, Tamanho * 0.3f);
+        alturaLinha = Tamanho * f.GetLineSpacing(s) / f.GetEmHeight(s);
+        chave = k;
+    }
+
+    public override string Nome { get { return "Texto"; } }
+
+    public override RectangleF Moldura
+    {
+        get
+        {
+            Medir();
+            float f = Folga;
+            return new RectangleF(Pos.X, Pos.Y, largura + f * 2, alturaLinha * larguras.Length + f * 2);
+        }
+    }
+
+    public override int[] Alcas { get { return Cantos; } }
+
+    public GraphicsPath Caminho()
+    {
+        Medir();
+        FontFamily f = AcharFamilia(Familia);
+        FontStyle s = EstiloUsado(f);
+        string[] ls = Linhas();
+        float folga = Folga;
+        GraphicsPath p = new GraphicsPath();
+        for (int i = 0; i < ls.Length; i++)
+        {
+            if (ls[i].Length == 0) continue;
+            float x = Pos.X + folga;
+            if (Alinhamento == StringAlignment.Center) x += (largura - larguras[i]) / 2;
+            else if (Alinhamento == StringAlignment.Far) x += largura - larguras[i];
+            p.AddString(ls[i], f, (int)s, Tamanho, new PointF(x, Pos.Y + folga + i * alturaLinha), Formato);
+        }
+        return p;
+    }
+
+    public override void Desenhar(Graphics g)
+    {
+        SmoothingMode antes = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (!Fundo.IsEmpty)
+            using (GraphicsPath fundo = Geo.Arredondado(Moldura, Tamanho * 0.22f))
+            using (SolidBrush b = new SolidBrush(Fundo))
+                g.FillPath(b, fundo);
+        using (GraphicsPath p = Caminho())
+        {
+            if (!Contorno.IsEmpty)
+                using (Pen c = new Pen(Contorno, Math.Max(1, Tamanho * 0.14f)))
+                {
+                    c.LineJoin = LineJoin.Round;
+                    g.DrawPath(c, p);
+                }
+            using (SolidBrush b = new SolidBrush(Cor)) g.FillPath(b, p);
+        }
+        g.SmoothingMode = antes;
+    }
+
+    public override bool Acerta(PointF p, float folga)
+    {
+        RectangleF r = Moldura;
+        r.Inflate(folga / 2, folga / 2);
+        return r.Contains(p);
+    }
+
+    public override void Mover(float dx, float dy) { Pos = new PointF(Pos.X + dx, Pos.Y + dy); }
+
+    // Os cantos aumentam e diminuem a letra; o canto oposto fica parado
+    public override void Puxar(Camada inicio, int alca, PointF p, bool shift)
+    {
+        CamadaTexto o = (CamadaTexto)inicio;
+        RectangleF r0 = o.Moldura;
+        RectangleF r = Geo.Puxar(r0, alca, p, true, 8);
+        Tamanho = Math.Max(6, Math.Min(800, o.Tamanho * r.Width / r0.Width));
+        PointF a = Geo.Alcas(r0)[(alca + 4) % 8];
+        RectangleF m = Moldura;
+        bool direita = alca == 2 || alca == 4, baixo = alca == 4 || alca == 6;
+        Pos = new PointF(direita ? a.X : a.X - m.Width, baixo ? a.Y : a.Y - m.Height);
+    }
+
+    public Font FonteNaTela(float zoom)
+    {
+        FontFamily f = AcharFamilia(Familia);
+        return new Font(f, Math.Max(2, Tamanho * zoom), EstiloUsado(f), GraphicsUnit.Pixel);
+    }
+}
+
+class CamadaForma : Camada
+{
+    public Ferramenta Tipo;   // Seta, Retangulo ou Elipse
+    public PointF A, B;
+    public Color Cor;
+    public float Espessura;
+    public bool Preenchida;
+
+    public override string Nome { get { return Tipo == Ferramenta.Seta ? "Seta" : Tipo == Ferramenta.Elipse ? "C\u00edrculo" : "Ret\u00e2ngulo"; } }
+    public override RectangleF Moldura { get { return Quadro.Retangulo(A, B); } }
+
+    public override RectangleF Caixa
+    {
+        get
+        {
+            RectangleF r = Moldura;
+            float f = Espessura * (Tipo == Ferramenta.Seta ? 4 : 1) + 2;
+            r.Inflate(f, f);
+            return r;
+        }
+    }
+
+    public override int[] Alcas { get { return Tipo == Ferramenta.Seta ? Pontas : Todas; } }
+    public override PointF Alca(int i) { return i == 8 ? A : i == 9 ? B : base.Alca(i); }
+    public bool Valida { get { return Geo.Distancia(A, B) >= 2; } }
+
+    public override void Desenhar(Graphics g)
+    {
+        SmoothingMode antes = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        RectangleF r = Moldura;
+        using (Pen p = new Pen(Cor, Espessura))
+        {
+            p.LineJoin = LineJoin.Round;
+            p.StartCap = p.EndCap = LineCap.Round;
+            if (Tipo == Ferramenta.Seta)
+            {
+                if (Valida)
+                    using (AdjustableArrowCap ponta = new AdjustableArrowCap(3.5f, 4.5f, true))
+                    {
+                        p.CustomEndCap = ponta;
+                        g.DrawLine(p, A, B);
+                    }
+            }
+            else if (Preenchida)
+            {
+                using (SolidBrush b = new SolidBrush(Cor))
+                    if (Tipo == Ferramenta.Elipse) g.FillEllipse(b, r);
+                    else g.FillRectangle(b, r);
+            }
+            else if (r.Width >= 1 && r.Height >= 1)
+            {
+                if (Tipo == Ferramenta.Elipse) g.DrawEllipse(p, r);
+                else g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+            }
+        }
+        g.SmoothingMode = antes;
+    }
+
+    // Forma vazia so e pega pela borda: da para clicar no que esta dentro dela
+    public override bool Acerta(PointF p, float folga)
+    {
+        float t = Espessura / 2 + folga;
+        RectangleF r = Moldura;
+        if (Tipo == Ferramenta.Seta) return Geo.DistSegmento(p, A, B) <= t || Geo.Distancia(p, B) <= Espessura * 3 + folga;
+        if (Tipo == Ferramenta.Elipse)
+        {
+            float rx = r.Width / 2, ry = r.Height / 2;
+            if (rx < 1 || ry < 1) { RectangleF f = r; f.Inflate(t, t); return f.Contains(p); }
+            float dx = (p.X - r.X - rx) / rx, dy = (p.Y - r.Y - ry) / ry;
+            float d = (float)Math.Sqrt(dx * dx + dy * dy);
+            float menor = Math.Min(rx, ry);
+            return Preenchida ? d <= 1 + t / menor : Math.Abs(d - 1) * menor <= t;
+        }
+        RectangleF fora = r;
+        fora.Inflate(t, t);
+        if (!fora.Contains(p)) return false;
+        if (Preenchida) return true;
+        RectangleF dentro = r;
+        dentro.Inflate(-t, -t);
+        return dentro.Width <= 0 || dentro.Height <= 0 || !dentro.Contains(p);
+    }
+
+    public override void Mover(float dx, float dy)
+    {
+        A = new PointF(A.X + dx, A.Y + dy);
+        B = new PointF(B.X + dx, B.Y + dy);
+    }
+
+    public override void Puxar(Camada inicio, int alca, PointF p, bool shift)
+    {
+        CamadaForma o = (CamadaForma)inicio;
+        if (alca == 8) { A = p; B = o.B; return; }
+        if (alca == 9) { B = p; A = o.A; return; }
+        RectangleF r = Geo.Puxar(o.Moldura, alca, p, shift, 2);
+        A = r.Location;
+        B = new PointF(r.Right, r.Bottom);
+    }
+}
+
+class CamadaTraco : Camada
+{
+    public List<PointF> Pontos = new List<PointF>();
+    public Color Cor;
+    public float Espessura;
+    public bool Marca;   // marca-texto: transparente
+
+    public override string Nome { get { return Marca ? "Marca-texto" : "Rabisco"; } }
+    public override RectangleF Moldura { get { return Geo.Limites(Pontos, Espessura / 2); } }
+    public override int[] Alcas { get { return Cantos; } }
+
+    public override void Desenhar(Graphics g)
+    {
+        SmoothingMode antes = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color c = Marca ? Color.FromArgb(105, Cor) : Cor;
+        if (Pontos.Count == 1)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+                g.FillEllipse(b, Pontos[0].X - Espessura / 2, Pontos[0].Y - Espessura / 2, Espessura, Espessura);
+        }
+        else
+        {
+            // Uma linha so: o marca-texto nao escurece onde passa por cima dele mesmo
+            using (Pen p = new Pen(c, Espessura))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, Pontos.ToArray());
+            }
+        }
+        g.SmoothingMode = antes;
+    }
+
+    public override bool Acerta(PointF p, float folga) { return Geo.DistLinha(Pontos, p) <= Espessura / 2 + folga; }
+
+    public override void Mover(float dx, float dy)
+    {
+        for (int i = 0; i < Pontos.Count; i++) Pontos[i] = new PointF(Pontos[i].X + dx, Pontos[i].Y + dy);
+    }
+
+    public override void Puxar(Camada inicio, int alca, PointF p, bool shift)
+    {
+        CamadaTraco o = (CamadaTraco)inicio;
+        Pontos = Geo.Esticar(o.Pontos, o.Espessura, alca, p);
+    }
+
+    public override Camada Copia()
+    {
+        CamadaTraco c = (CamadaTraco)MemberwiseClone();
+        c.Pontos = new List<PointF>(Pontos);
+        return c;
+    }
+}
+
+// Borra o que estiver embaixo, inclusive textos e imagens por cima
+class CamadaBorrao : Camada
+{
+    public bool Traco;   // pincel de borrar; sem isso, e um retangulo
+    public RectangleF Area;
+    public List<PointF> Pontos = new List<PointF>();
+    public float Espessura;
+
+    public override string Nome { get { return "Borr\u00e3o"; } }
+    public override RectangleF Moldura { get { return Traco ? Geo.Limites(Pontos, Espessura / 2) : Area; } }
+    public override int[] Alcas { get { return Traco ? Cantos : Todas; } }
+    public bool Valida { get { return Traco || (Area.Width >= 2 && Area.Height >= 2); } }
+
+    public override void Desenhar(Graphics g) { }   // quem borra e o Compositor: precisa do que esta embaixo
+
+    public override bool Acerta(PointF p, float folga)
+    {
+        if (Traco) return Geo.DistLinha(Pontos, p) <= Espessura / 2 + folga;
+        RectangleF r = Area;
+        r.Inflate(folga / 2, folga / 2);
+        return r.Contains(p);
+    }
+
+    public override void Mover(float dx, float dy)
+    {
+        if (!Traco) { Area.Offset(dx, dy); return; }
+        for (int i = 0; i < Pontos.Count; i++) Pontos[i] = new PointF(Pontos[i].X + dx, Pontos[i].Y + dy);
+    }
+
+    public override void Puxar(Camada inicio, int alca, PointF p, bool shift)
+    {
+        CamadaBorrao o = (CamadaBorrao)inicio;
+        if (Traco) Pontos = Geo.Esticar(o.Pontos, o.Espessura, alca, p);
+        else Area = Geo.Puxar(o.Area, alca, p, shift, 4);
+    }
+
+    public override Camada Copia()
+    {
+        CamadaBorrao c = (CamadaBorrao)MemberwiseClone();
+        c.Pontos = new List<PointF>(Pontos);
+        return c;
+    }
+}
+
+// Junta os objetos por cima de uma imagem: na tela (com zoom) e no arquivo final
+static class Compositor
+{
+    // Reduz bastante e amplia de volta. O bloco cresce com a imagem para um
+    // print 4K ficar tao ilegivel quanto um Full HD.
+    public static float PassoDoBorrao(int w, int h) { return Math.Max(10, Math.Max(w, h) / 150); }
+
+    // escala, dx e dy levam da imagem ao alvo
+    public static void Desenhar(Bitmap alvo, Graphics g, List<Camada> camadas, Camada extra, Camada pular,
+                                float escala, float dx, float dy, float passo)
+    {
+        using (Matrix m = new Matrix(escala, 0, 0, escala, dx, dy))
+        {
+            int n = camadas.Count + (extra != null ? 1 : 0);
+            for (int i = 0; i < n; i++)
+            {
+                Camada c = i < camadas.Count ? camadas[i] : extra;
+                if (c == pular) continue;
+                CamadaBorrao b = c as CamadaBorrao;
+                if (b != null)
+                {
+                    g.ResetTransform();
+                    Borrar(alvo, g, b, escala, dx, dy, passo * escala);
+                    continue;
+                }
+                g.Transform = m;
+                c.Desenhar(g);
+            }
+            g.ResetTransform();
+        }
+    }
+
+    static void Borrar(Bitmap alvo, Graphics g, CamadaBorrao b, float escala, float dx, float dy, float passo)
+    {
+        RectangleF m = b.Moldura;
+        RectangleF t = new RectangleF(m.X * escala + dx, m.Y * escala + dy, m.Width * escala, m.Height * escala);
+        Rectangle r = Rectangle.FromLTRB((int)Math.Floor(t.Left), (int)Math.Floor(t.Top), (int)Math.Ceiling(t.Right), (int)Math.Ceiling(t.Bottom));
+        r.Intersect(new Rectangle(0, 0, alvo.Width, alvo.Height));
+        if (r.Width < 1 || r.Height < 1) return;
+
+        int p = Math.Max(2, (int)Math.Round(passo));
+        int pw = Math.Max(1, (r.Width + p - 1) / p), ph = Math.Max(1, (r.Height + p - 1) / p);
+        g.Flush();
+        using (ImageAttributes borda = new ImageAttributes())
+        using (Bitmap pequena = new Bitmap(pw, ph, PixelFormat.Format32bppPArgb))
+        using (Bitmap grande = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb))
+        {
+            borda.SetWrapMode(WrapMode.TileFlipXY);
+            using (Graphics gp = Graphics.FromImage(pequena))
+            {
+                gp.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                gp.PixelOffsetMode   = PixelOffsetMode.HighQuality;
+                gp.DrawImage(alvo, new Rectangle(0, 0, pw, ph), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel, borda);
+            }
+            using (Graphics gg = Graphics.FromImage(grande))
+            {
+                gg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                gg.PixelOffsetMode   = PixelOffsetMode.HighQuality;
+                gg.DrawImage(pequena, new Rectangle(0, 0, r.Width, r.Height), 0, 0, pw, ph, GraphicsUnit.Pixel, borda);
+            }
+
+            GraphicsState estado = g.Save();
+            if (!b.Traco)
+            {
+                // Substitui em vez de somar: nada do original passa, nem onde e transparente
+                Rectangle dentro = Rectangle.Intersect(Rectangle.Round(t), r);
+                g.CompositingMode   = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode   = PixelOffsetMode.Half;
+                if (dentro.Width > 0 && dentro.Height > 0)
+                    g.DrawImage(grande, dentro, new Rectangle(dentro.X - r.X, dentro.Y - r.Y, dentro.Width, dentro.Height), GraphicsUnit.Pixel);
+            }
+            else
+            {
+                using (TextureBrush tex = new TextureBrush(grande))
+                {
+                    tex.TranslateTransform(r.X, r.Y);
+                    float w = Math.Max(1, b.Espessura * escala);
+                    PointF[] ps = new PointF[b.Pontos.Count];
+                    for (int i = 0; i < ps.Length; i++) ps[i] = new PointF(b.Pontos[i].X * escala + dx, b.Pontos[i].Y * escala + dy);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    if (ps.Length == 1) g.FillEllipse(tex, ps[0].X - w / 2, ps[0].Y - w / 2, w, w);
+                    else
+                        using (Pen pen = new Pen(tex, w))
+                        {
+                            pen.StartCap = pen.EndCap = LineCap.Round;
+                            pen.LineJoin = LineJoin.Round;
+                            g.DrawLines(pen, ps);
+                        }
+                }
+            }
+            g.Restore(estado);
+        }
+    }
+}
+
 // Superficie de desenho, sem piscar
 class TelaEditor : Control
 {
@@ -4795,11 +5509,38 @@ class EditorImagem : Form
         Color.FromArgb(59, 130, 246), Color.FromArgb(139, 92, 246), Color.FromArgb(236, 72, 153),
         Color.White, Color.Black
     };
+    static readonly string[] NomesDasCores = { "Vermelho", "Amarelo", "Verde", "Azul", "Roxo", "Rosa", "Branco", "Preto" };
     static readonly int[] Tamanhos = { 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96 };
+    static readonly int[] TamanhosDeLetra = { 8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 112, 128, 160, 200, 240, 300, 400, 500, 600, 800 };
+
+    // As que costumam vir no Windows, mostradas primeiro e com a cara delas
+    static readonly string[] FontesBoas =
+    {
+        "Segoe UI", "Segoe UI Semibold", "Segoe UI Black", "Arial", "Arial Black", "Impact", "Bahnschrift",
+        "Calibri", "Verdana", "Tahoma", "Trebuchet MS", "Franklin Gothic Medium", "Georgia", "Times New Roman",
+        "Cambria", "Constantia", "Comic Sans MS", "Segoe Print", "Segoe Script", "Ink Free", "Gabriola",
+        "Courier New", "Consolas"
+    };
+
+    static readonly Font LetraNegrito    = new Font("Segoe UI", 10f, FontStyle.Bold);
+    static readonly Font LetraItalico    = new Font("Segoe UI", 10f, FontStyle.Italic);
+    static readonly Font LetraSublinhado = new Font("Segoe UI", 10f, FontStyle.Underline);
 
     // Ficam guardados entre uma edicao e outra
     static Color cor = Cores[0];
     static int indiceTamanho = 3;
+    static CamadaTexto modeloTexto;   // o ultimo jeito de texto usado
+    static List<string> fontesInstaladas;
+
+    // Um passo do desfazer: pixels do quadro, objetos, ou os dois (recorte)
+    class Acao
+    {
+        public bool Pixels;
+        public List<Camada> Camadas;   // o outro estado: trocado com o atual ao desfazer e refazer
+        public int Versao;
+    }
+
+    enum Gesto { Nenhum, Mover, Puxar }
 
     readonly Quadro quadro;
     readonly TelaEditor tela;
@@ -4808,34 +5549,52 @@ class EditorImagem : Form
     readonly Dictionary<Ferramenta, Label> botoes = new Dictionary<Ferramenta, Label>();
     readonly List<Label> botoesCor = new List<Label>();
     readonly Label botaoDesfazer, botaoRefazer, botaoImagem;
+    readonly Panel barra;   // opcoes do objeto selecionado, flutuando em cima da tela
     readonly TextureBrush xadrez;
     readonly Icon icone;
     readonly Timer apagaAviso = new Timer();
+    readonly List<Bitmap> imagens = new List<Bitmap>();   // de todos os objetos de imagem, inclusive os guardados no desfazer
+    Bitmap buffer;
+    int xBarra;
 
     Ferramenta ferramenta = Ferramenta.Lapis;
     bool saindo;
+
+    // Objetos soltos, do fundo para a frente
+    List<Camada> camadas = new List<Camada>();
+    Camada selecionada, sobMouse, desenho;
+    PointF inicioDesenho;
+
+    readonly List<Acao> desfazer = new List<Acao>();
+    readonly List<Acao> refazer  = new List<Acao>();
+    int versao, versaoSalva, contador;
 
     // Vista: ponto da imagem (x, y) aparece na tela em (x * zoom + ox, y * zoom + oy)
     float zoom = 1, ox, oy;
     bool ajustada = true;
 
     // Mouse
-    bool desenhando, recortando, arrastando, espaco;
+    bool desenhando, recortando, arrastando, espaco;   // desenhando = borracha, que mexe nos pixels
+    int versaoQuadro;
     Point arrasteMouse;
     PointF arrasteVista;
     PointF cantoRecorte, fimRecorte;
     Point mouse = new Point(-100, -100);
 
-    // Imagem colada, ainda solta: da para mover e redimensionar
-    Bitmap flutuante;
-    RectangleF posFlutuante, posInicial;
-    int alca = -1;
-    PointF inicioFlutuante;
-    bool movendoFlutuante;
+    // Mexendo num objeto
+    Gesto gesto;
+    int alcaGesto;
+    PointF inicioGesto, ultimoGesto;
+    Camada copiaGesto;
+    List<Camada> antesGesto;
+    bool gestoMudou;
 
     // Texto sendo digitado
     TextBox caixaTexto;
-    PointF posTexto;
+    Font fonteCaixa;
+    CamadaTexto editando;
+    List<Camada> antesTexto;
+    bool textoNovo, textoMudou;
 
     public EditorImagem(Bitmap imagem)
     {
@@ -4869,8 +5628,24 @@ class EditorImagem : Form
         tela.MouseMove  += MouseMoveu;
         tela.MouseUp    += MouseSoltou;
         tela.MouseWheel += Roda;
-        tela.MouseLeave += delegate { Point velho = mouse; mouse = new Point(-100, -100); InvalidarPincel(velho); };
-        tela.Resize     += delegate { if (ajustada) Ajustar(); };
+        tela.MouseLeave += delegate
+        {
+            Point velho = mouse;
+            mouse = new Point(-100, -100);
+            InvalidarPincel(velho);
+            if (sobMouse != null) { InvalidarObjeto(sobMouse); sobMouse = null; }
+        };
+        tela.Resize += delegate { if (ajustada) Ajustar(); PosicionarBarra(); };
+
+        barra = new Panel();
+        barra.Visible = false;
+        barra.Height = 40;
+        barra.BackColor = Tema.Painel;
+        barra.Paint += delegate(object s, PaintEventArgs e)
+        {
+            using (Pen p = new Pen(Tema.Borda)) e.Graphics.DrawRectangle(p, 0, 0, barra.Width - 1, barra.Height - 1);
+        };
+        tela.Controls.Add(barra);
 
         // ---- Primeira linha: ferramentas e acoes ----
         Panel linha1 = new Panel();
@@ -4880,16 +5655,17 @@ class EditorImagem : Form
         linha1.BackColor = Tema.Fundo;
 
         int x = 10;
-        x = BotaoFerramenta(linha1, Ferramenta.Mover,      "Mover",       "Mover a vis\u00e3o (V). Segure Espa\u00e7o em qualquer ferramenta", 62, x);
+        x = BotaoFerramenta(linha1, Ferramenta.Mover,      "Selecionar",  "Pegar e mexer em textos, imagens e desenhos (V). Arrastar o fundo move a vis\u00e3o", 82, x);
         x = BotaoFerramenta(linha1, Ferramenta.Lapis,      "L\u00e1pis",  "Rabiscar (L)", 58, x);
         x = BotaoFerramenta(linha1, Ferramenta.Marca,      "Marca-texto", "Grifar por cima (M)", 92, x);
-        x = BotaoFerramenta(linha1, Ferramenta.Borracha,   "Borracha",    "Apagar parte da imagem (E)", 76, x);
+        x = BotaoFerramenta(linha1, Ferramenta.Borracha,   "Borracha",    "Apagar parte da imagem de fundo (E)", 76, x);
         x = BotaoFerramenta(linha1, Ferramenta.Borrar,     "Borrar",      "Passar o pincel para borrar (B)", 62, x);
         x = BotaoFerramenta(linha1, Ferramenta.BorrarArea, "Borrar \u00e1rea", "Arrastar um ret\u00e2ngulo para borrar (A)", 92, x);
         x = BotaoFerramenta(linha1, Ferramenta.Seta,       "Seta",        "Desenhar seta (S)", 52, x);
         x = BotaoFerramenta(linha1, Ferramenta.Retangulo,  "Ret\u00e2ngulo", "Desenhar ret\u00e2ngulo (R)", 82, x);
+        x = BotaoFerramenta(linha1, Ferramenta.Elipse,     "C\u00edrculo", "Desenhar c\u00edrculo ou oval (O)", 66, x);
         x = BotaoFerramenta(linha1, Ferramenta.Texto,      "Texto",       "Escrever na imagem (T)", 56, x);
-        x = BotaoFerramenta(linha1, Ferramenta.Recortar,   "Recortar",    "Arrastar para recortar (C)", 72, x);
+        x = BotaoFerramenta(linha1, Ferramenta.Recortar,   "Recortar",    "Recortar a imagem toda (C)", 72, x);
 
         botaoImagem = Botao("Imagem por cima", 124, "Colocar outra imagem por cima (I). Ctrl+V cola da \u00e1rea de transfer\u00eancia");
         botaoImagem.Location = new Point(x + 8, 7);
@@ -4997,6 +5773,12 @@ class EditorImagem : Form
         AtualizarBotoes();
     }
 
+    // Para os testes
+    internal List<Camada> Camadas    { get { return camadas; } }
+    internal Camada       Selecionada { get { return selecionada; } }
+    internal TextBox      CaixaTexto  { get { return caixaTexto; } }
+    public bool Alterado { get { return versao != versaoSalva; } }
+
     // ---- Montagem dos controles ----
     static Label NovoRotulo(string texto, Font fonte, Color corTexto, HorizontalAlignment lado)
     {
@@ -5046,43 +5828,60 @@ class EditorImagem : Form
 
     // ---- Estado ----
     bool UsaTamanho { get { return ferramenta == Ferramenta.Lapis || ferramenta == Ferramenta.Marca || ferramenta == Ferramenta.Borracha || ferramenta == Ferramenta.Borrar; } }
+    bool Ocupado { get { return desenhando || recortando || gesto != Gesto.Nenhum || desenho != null; } }
 
     public void TrocarFerramenta(Ferramenta f)
     {
-        Assentar();
+        FecharTexto(true);
         ferramenta = f;
+        // Com uma ferramenta de desenhar, clicar em cima do objeto desenha em vez de mexer nele
+        if (f != Ferramenta.Mover && !(f == Ferramenta.Texto && selecionada is CamadaTexto)) Selecionar(null);
         foreach (KeyValuePair<Ferramenta, Label> b in botoes)
             b.Value.BackColor = b.Key == f ? Tema.Selecao : Tema.Campo;
         Point velho = mouse;
         InvalidarPincel(velho);
         tela.Cursor = CursorDaFerramenta();
         apagaAviso.Stop();
-        MostrarDica();
+        if (selecionada == null) MostrarDica();
     }
 
     Cursor CursorDaFerramenta()
     {
-        if (ferramenta == Ferramenta.Mover || espaco) return Cursors.Hand;
+        if (espaco) return Cursors.Hand;
+        if (ferramenta == Ferramenta.Mover) return Cursors.Default;
         if (ferramenta == Ferramenta.Texto) return Cursors.IBeam;
         return Cursors.Cross;
     }
 
     void MostrarDica()
     {
+        if (selecionada != null && editando == null) { MostrarDicaDo(selecionada); return; }
         string d;
         switch (ferramenta)
         {
-            case Ferramenta.Mover:      d = "Arraste para mover a imagem. Ctrl + roda aproxima, Shift + roda anda para os lados."; break;
-            case Ferramenta.Lapis:      d = "Arraste para rabiscar."; break;
+            case Ferramenta.Mover:      d = "Clique num texto, imagem ou desenho para mexer nele. Arrastar o fundo move a vis\u00e3o. Bot\u00e3o direito: mais op\u00e7\u00f5es."; break;
+            case Ferramenta.Lapis:      d = "Arraste para rabiscar. Depois d\u00e1 para pegar o rabisco de novo com Selecionar (V)."; break;
             case Ferramenta.Marca:      d = "Arraste para grifar."; break;
-            case Ferramenta.Borracha:   d = "Arraste para apagar: o que sair fica transparente."; break;
+            case Ferramenta.Borracha:   d = "Apaga a imagem de fundo (fica transparente). Para tirar um objeto, selecione e aperte Delete."; break;
             case Ferramenta.Borrar:     d = "Arraste por cima do que quer esconder."; break;
-            case Ferramenta.BorrarArea: d = "Arraste um ret\u00e2ngulo por cima do que quer esconder."; break;
+            case Ferramenta.BorrarArea: d = "Arraste um ret\u00e2ngulo por cima do que quer esconder. Borra tamb\u00e9m textos e imagens por cima."; break;
             case Ferramenta.Seta:       d = "Arraste do come\u00e7o at\u00e9 a ponta da seta."; break;
-            case Ferramenta.Retangulo:  d = "Arraste de um canto ao outro."; break;
-            case Ferramenta.Texto:      d = "Clique onde quer escrever. Enter confirma, Shift+Enter pula linha."; break;
+            case Ferramenta.Retangulo:
+            case Ferramenta.Elipse:     d = "Arraste de um canto ao outro."; break;
+            case Ferramenta.Texto:      d = "Clique onde quer escrever. Clique num texto para mexer, duas vezes para editar."; break;
             default:                    d = "Arraste sobre a parte que quer manter. Ctrl+Z volta atr\u00e1s."; break;
         }
+        rotuloDica.ForeColor = Tema.Suave;
+        rotuloDica.Text = d;
+    }
+
+    void MostrarDicaDo(Camada c)
+    {
+        string d;
+        if (c is CamadaTexto)       d = "Arraste para mover, puxe os cantos para mudar o tamanho. Duas vezes ou Enter edita. Delete tira.";
+        else if (c is CamadaImagem) d = "Arraste para mover. Os cantos mudam o tamanho (Shift estica), as laterais recortam. Delete tira.";
+        else if (c is CamadaForma && ((CamadaForma)c).Tipo == Ferramenta.Seta) d = "Arraste para mover, puxe as pontas para mudar a seta. Delete tira.";
+        else                        d = "Arraste para mover, puxe as al\u00e7as para mudar o tamanho. Setas do teclado empurram. Delete tira.";
         rotuloDica.ForeColor = Tema.Suave;
         rotuloDica.Text = d;
     }
@@ -5097,16 +5896,20 @@ class EditorImagem : Form
 
     void AtualizarBotoes()
     {
-        botaoDesfazer.ForeColor = quadro.PodeDesfazer ? Tema.Texto : Tema.Suave;
-        botaoRefazer.ForeColor  = quadro.PodeRefazer  ? Tema.Texto : Tema.Suave;
+        botaoDesfazer.ForeColor = desfazer.Count > 0 ? Tema.Texto : Tema.Suave;
+        botaoRefazer.ForeColor  = refazer.Count > 0  ? Tema.Texto : Tema.Suave;
         rotuloZoom.Text = quadro.Largura + " x " + quadro.Altura + Tema.Ponto + (int)Math.Round(zoom * 100) + "%  ";
     }
 
+    // A cor da paleta vale para o que vier e tambem para o objeto selecionado
     void EscolherCor(Color c)
     {
         cor = c;
         foreach (Label l in botoesCor) l.Invalidate();
-        if (caixaTexto != null) caixaTexto.ForeColor = c;
+        Camada s = selecionada;
+        if (s is CamadaTexto)      Mudar(delegate { ((CamadaTexto)s).Cor = c; });
+        else if (s is CamadaForma) Mudar(delegate { ((CamadaForma)s).Cor = c; });
+        else if (s is CamadaTraco) Mudar(delegate { ((CamadaTraco)s).Cor = c; });
     }
 
     void OutraCor()
@@ -5125,14 +5928,21 @@ class EditorImagem : Form
         indiceTamanho = Math.Max(0, Math.Min(Tamanhos.Length - 1, indiceTamanho + passo));
         AtualizarTamanho();
         InvalidarPincel(velho);
+        Camada s = selecionada;
+        float t = Tamanhos[indiceTamanho];
+        if (s is CamadaForma) Mudar(delegate { ((CamadaForma)s).Espessura = t; });
+        else if (s is CamadaTraco) Mudar(delegate { CamadaTraco r = (CamadaTraco)s; r.Espessura = r.Marca ? Math.Max(10, t * 3) : t; });
     }
 
     void AtualizarTamanho() { rotuloTamanho.Text = Tamanhos[indiceTamanho] + " px"; }
 
     // ---- Vista ----
     RectangleF ImagemNaTela { get { return new RectangleF(ox, oy, quadro.Largura * zoom, quadro.Altura * zoom); } }
+    float PassoBorrao { get { return Compositor.PassoDoBorrao(quadro.Largura, quadro.Altura); } }
+    float FolgaMouse { get { return 6 / zoom; } }
 
     PointF NaImagem(Point p) { return new PointF((p.X - ox) / zoom, (p.Y - oy) / zoom); }
+    PointF NaTela(PointF p) { return new PointF(p.X * zoom + ox, p.Y * zoom + oy); }
 
     RectangleF NaTela(RectangleF r)
     {
@@ -5148,18 +5958,24 @@ class EditorImagem : Form
         ox = (float)Math.Round((tela.ClientSize.Width - quadro.Largura * zoom) / 2);
         oy = (float)Math.Round((tela.ClientSize.Height - quadro.Altura * zoom) / 2);
         ajustada = true;
+        DepoisDeMudarVista();
+    }
+
+    void DepoisDeMudarVista()
+    {
         AtualizarBotoes();
+        AjustarCaixaTexto();
+        PosicionarBarra();
         tela.Invalidate();
     }
 
     void Roda(object s, MouseEventArgs e) { Rolar(e.Delta, ModifierKeys, e.Location); }
 
     // Como no Canva: Ctrl aproxima e afasta, Shift anda para os lados, sozinha
-    // anda para cima e para baixo. A imagem solta nao e fixada: ela acompanha.
+    // anda para cima e para baixo. Objetos e texto sendo escrito acompanham.
     public void Rolar(int delta, Keys mods, Point p)
     {
-        if (desenhando || recortando || delta == 0) return;
-        FecharTexto(true);
+        if (Ocupado || delta == 0) return;
 
         if ((mods & Keys.Control) != 0)
         {
@@ -5178,8 +5994,7 @@ class EditorImagem : Form
             else                          oy = Deslizar(oy, quadro.Altura * zoom, tela.ClientSize.Height, passo);
         }
         ajustada = false;
-        AtualizarBotoes();
-        tela.Invalidate();
+        DepoisDeMudarVista();
     }
 
     // Imagem que cabe nao anda; a que nao cabe para na beirada, sem sumir da tela
@@ -5196,6 +6011,15 @@ class EditorImagem : Form
         RectangleF t = NaTela(r);
         t.Inflate(3, 3);
         tela.Invalidate(Rectangle.Ceiling(t));
+    }
+
+    // Inclui as alcas e a borda de selecao
+    void InvalidarObjeto(Camada c)
+    {
+        if (c == null) return;
+        RectangleF t = NaTela(c.Caixa);
+        t.Inflate(16, 16);
+        tela.Invalidate(Rectangle.Round(t));
     }
 
     void InvalidarPincel(Point p)
@@ -5215,43 +6039,104 @@ class EditorImagem : Form
     // ---- Desenho na tela ----
     void Pintar(object s, PaintEventArgs e)
     {
-        Graphics g = e.Graphics;
-        g.Clear(tela.BackColor);
+        Size tam = tela.ClientSize;
+        if (tam.Width < 1 || tam.Height < 1) return;
+        if (buffer == null || buffer.Width != tam.Width || buffer.Height != tam.Height)
+        {
+            if (buffer != null) buffer.Dispose();
+            buffer = new Bitmap(tam.Width, tam.Height, PixelFormat.Format32bppPArgb);
+        }
+
+        // O borrao le o que esta embaixo dele: a area dele inteira precisa ser redesenhada
+        Rectangle todo = new Rectangle(Point.Empty, tam);
+        Rectangle clip = Rectangle.Intersect(e.ClipRectangle, todo);
+        for (int i = 0; i <= camadas.Count; i++)
+        {
+            Camada c = i < camadas.Count ? camadas[i] : desenho;
+            if (!(c is CamadaBorrao)) continue;
+            Rectangle t = Rectangle.Round(NaTela(c.Moldura));
+            t.Inflate(3, 3);
+            if (t.IntersectsWith(clip)) clip = Rectangle.Union(clip, t);
+        }
+        clip.Intersect(todo);
+        if (clip.Width < 1 || clip.Height < 1) return;
 
         RectangleF area = ImagemNaTela;
-        RectangleF visivel = RectangleF.Intersect(area, e.ClipRectangle);
-        if (visivel.Width > 0 && visivel.Height > 0) g.FillRectangle(xadrez, visivel);
-
-        g.PixelOffsetMode = PixelOffsetMode.Half;
-        g.InterpolationMode = zoom >= 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
-        g.DrawImage(quadro.Imagem, area, new RectangleF(0, 0, quadro.Largura, quadro.Altura), GraphicsUnit.Pixel);
-        g.PixelOffsetMode = PixelOffsetMode.Default;
-
-        if (flutuante != null)
+        using (Graphics g = Graphics.FromImage(buffer))
         {
-            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            g.SetClip(clip);
+            g.Clear(tela.BackColor);
+            RectangleF visivel = RectangleF.Intersect(area, clip);
+            if (visivel.Width > 0 && visivel.Height > 0) g.FillRectangle(xadrez, visivel);
+
             g.PixelOffsetMode = PixelOffsetMode.Half;
-            RectangleF r = NaTela(posFlutuante);
-            g.DrawImage(flutuante, r);
+            g.InterpolationMode = zoom >= 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+            g.DrawImage(quadro.Imagem, area, new RectangleF(0, 0, quadro.Largura, quadro.Altura), GraphicsUnit.Pixel);
             g.PixelOffsetMode = PixelOffsetMode.Default;
-            using (Pen p = new Pen(Tema.Destaque, 2))
-            {
-                p.DashStyle = DashStyle.Dash;
-                g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
-            }
-            foreach (RectangleF a in Alcas()) { g.FillRectangle(Brushes.White, a); g.DrawRectangle(Pens.Black, a.X, a.Y, a.Width, a.Height); }
+
+            // O que passa da beirada nao aparece, igual no arquivo final
+            g.SetClip(area, CombineMode.Intersect);
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            Compositor.Desenhar(buffer, g, camadas, desenho, editando, zoom, ox, oy, PassoBorrao);
         }
 
-        if (recortando) PintarRecorte(g, area);
+        Graphics tg = e.Graphics;
+        tg.CompositingMode = CompositingMode.SourceCopy;
+        tg.DrawImage(buffer, clip, clip, GraphicsUnit.Pixel);
+        tg.CompositingMode = CompositingMode.SourceOver;
 
-        if (UsaTamanho && !espaco && flutuante == null && caixaTexto == null && mouse.X >= 0 && !arrastando)
+        PintarSelecao(tg);
+        if (recortando) PintarRecorte(tg, area);
+
+        if (UsaTamanho && !espaco && selecionada == null && caixaTexto == null && mouse.X >= 0 && !arrastando && gesto == Gesto.Nenhum)
         {
             float raio = RaioPincel() * zoom;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.DrawEllipse(Pens.Black, mouse.X - raio - 1, mouse.Y - raio - 1, raio * 2 + 2, raio * 2 + 2);
-            g.DrawEllipse(Pens.White, mouse.X - raio, mouse.Y - raio, raio * 2, raio * 2);
-            g.SmoothingMode = SmoothingMode.Default;
+            tg.SmoothingMode = SmoothingMode.AntiAlias;
+            tg.DrawEllipse(Pens.Black, mouse.X - raio - 1, mouse.Y - raio - 1, raio * 2 + 2, raio * 2 + 2);
+            tg.DrawEllipse(Pens.White, mouse.X - raio, mouse.Y - raio, raio * 2, raio * 2);
+            tg.SmoothingMode = SmoothingMode.Default;
         }
+    }
+
+    void PintarSelecao(Graphics g)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (sobMouse != null && sobMouse != selecionada && gesto == Gesto.Nenhum)
+        {
+            RectangleF r = NaTela(sobMouse.Moldura);
+            using (Pen p = new Pen(Color.FromArgb(200, Tema.Destaque), 1)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+        }
+
+        if (selecionada != null && editando == null)
+        {
+            bool seta = selecionada is CamadaForma && ((CamadaForma)selecionada).Tipo == Ferramenta.Seta;
+            if (!seta)
+            {
+                RectangleF r = NaTela(selecionada.Moldura);
+                using (Pen p = new Pen(Tema.Destaque, 1.5f)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+            }
+            using (Pen borda = new Pen(Color.FromArgb(90, 90, 100), 1))
+                foreach (int i in selecionada.Alcas)
+                {
+                    PointF a = NaTela(selecionada.Alca(i));
+                    if (i == 1 || i == 5 || i == 3 || i == 7)
+                    {
+                        // Laterais: pilula, como no Canva
+                        RectangleF q = i == 1 || i == 5 ? new RectangleF(a.X - 9, a.Y - 3.5f, 18, 7) : new RectangleF(a.X - 3.5f, a.Y - 9, 7, 18);
+                        using (GraphicsPath gp = Geo.Arredondado(q, 3.5f))
+                        {
+                            g.FillPath(Brushes.White, gp);
+                            g.DrawPath(borda, gp);
+                        }
+                    }
+                    else
+                    {
+                        g.FillEllipse(Brushes.White, a.X - 6, a.Y - 6, 12, 12);
+                        g.DrawEllipse(borda, a.X - 6, a.Y - 6, 12, 12);
+                    }
+                }
+        }
+        g.SmoothingMode = SmoothingMode.Default;
     }
 
     void PintarRecorte(Graphics g, RectangleF area)
@@ -5268,40 +6153,524 @@ class EditorImagem : Form
         }
     }
 
+    // ---- Objetos ----
+    static List<Camada> CopiaDe(List<Camada> l)
+    {
+        List<Camada> r = new List<Camada>(l.Count);
+        foreach (Camada c in l) r.Add(c.Copia());
+        return r;
+    }
+
+    // O selecionado ganha mesmo embaixo de outro, para nao perder o que ja se pegou
+    Camada ObjetoEm(PointF p, bool soTexto)
+    {
+        float f = FolgaMouse;
+        if (selecionada != null && (!soTexto || selecionada is CamadaTexto) && selecionada.Acerta(p, f)) return selecionada;
+        for (int i = camadas.Count - 1; i >= 0; i--)
+        {
+            Camada c = camadas[i];
+            if (soTexto && !(c is CamadaTexto)) continue;
+            if (c.Acerta(p, f)) return c;
+        }
+        return null;
+    }
+
+    int AlcaEm(Point p)
+    {
+        if (selecionada == null || editando != null) return -1;
+        foreach (int i in selecionada.Alcas)
+        {
+            PointF a = NaTela(selecionada.Alca(i));
+            if (Math.Abs(p.X - a.X) <= 8 && Math.Abs(p.Y - a.Y) <= 8) return i;
+        }
+        return -1;
+    }
+
+    static Cursor CursorDaAlca(int a)
+    {
+        switch (a)
+        {
+            case 0: case 4: return Cursors.SizeNWSE;
+            case 2: case 6: return Cursors.SizeNESW;
+            case 1: case 5: return Cursors.SizeNS;
+            case 3: case 7: return Cursors.SizeWE;
+            default:        return Cursors.Cross;
+        }
+    }
+
+    internal void Selecionar(Camada c)
+    {
+        InvalidarObjeto(selecionada);
+        selecionada = c;
+        InvalidarObjeto(c);
+        MontarBarra();
+        if (editando == null)
+        {
+            apagaAviso.Stop();
+            MostrarDica();
+        }
+    }
+
+    void Registrar(Acao a)
+    {
+        a.Versao = versao;
+        desfazer.Add(a);
+        refazer.Clear();
+        quadro.EsquecerRefazer();
+        versao = ++contador;
+        if (desfazer.Count > 300) desfazer.RemoveAt(0);
+        AtualizarBotoes();
+    }
+
+    // Muda o objeto selecionado guardando o passo para o Ctrl+Z
+    void Mudar(MethodInvoker m)
+    {
+        Camada s = selecionada;
+        if (s == null) return;
+        InvalidarObjeto(s);
+        if (editando != null)
+        {
+            m();
+            textoMudou = true;
+            AjustarCaixaTexto();
+        }
+        else
+        {
+            List<Camada> antes = CopiaDe(camadas);
+            m();
+            Registrar(new Acao { Camadas = antes });
+        }
+        CamadaTexto t = s as CamadaTexto;
+        if (t != null) modeloTexto = (CamadaTexto)t.Copia();
+        InvalidarObjeto(s);
+        MontarBarra();
+    }
+
+    internal void Excluir()
+    {
+        if (selecionada == null) return;
+        List<Camada> antes = CopiaDe(camadas);
+        InvalidarObjeto(selecionada);
+        camadas.Remove(selecionada);
+        Registrar(new Acao { Camadas = antes });
+        Selecionar(null);
+    }
+
+    internal void Duplicar()
+    {
+        if (selecionada == null) return;
+        List<Camada> antes = CopiaDe(camadas);
+        Camada c = selecionada.Copia();
+        float d = 24 / zoom;
+        c.Mover(d, d);
+        camadas.Add(c);
+        Registrar(new Acao { Camadas = antes });
+        Selecionar(c);
+    }
+
+    void Reordenar(int passo)
+    {
+        if (selecionada == null) return;
+        int i = camadas.IndexOf(selecionada), j = i + passo;
+        if (i < 0 || j < 0 || j >= camadas.Count) return;
+        List<Camada> antes = CopiaDe(camadas);
+        camadas[i] = camadas[j];
+        camadas[j] = selecionada;
+        Registrar(new Acao { Camadas = antes });
+        InvalidarObjeto(camadas[i]);
+        InvalidarObjeto(selecionada);
+    }
+
+    void Empurrar(float dx, float dy)
+    {
+        if (selecionada == null) return;
+        Camada s = selecionada;
+        Mudar(delegate { s.Mover(dx, dy); });
+    }
+
+    // ---- Barra de opcoes do objeto selecionado ----
+    void MontarBarra()
+    {
+        barra.SuspendLayout();
+        while (barra.Controls.Count > 0)
+        {
+            Control velho = barra.Controls[0];
+            barra.Controls.RemoveAt(0);
+            velho.Dispose();
+        }
+        Camada sel = selecionada;
+        if (sel == null)
+        {
+            barra.Visible = false;
+            barra.ResumeLayout();
+            return;
+        }
+        xBarra = 6;
+
+        CamadaTexto  t  = sel as CamadaTexto;
+        CamadaImagem im = sel as CamadaImagem;
+        CamadaForma  fo = sel as CamadaForma;
+        CamadaTraco  tr = sel as CamadaTraco;
+
+        if (t != null)
+        {
+            Label fonte = ItemBarra(t.Familia, 160, "Fonte da letra", null);
+            fonte.AutoEllipsis = true;
+            fonte.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) MenuFontes(fonte, t); };
+            ItemBarra("\u2212", 28, "Letra menor", delegate { Mudar(delegate { t.Tamanho = TamanhoVizinho(t.Tamanho, -1); }); });
+            RotuloBarra((int)Math.Round(t.Tamanho) + " px", 54);
+            ItemBarra("+", 28, "Letra maior", delegate { Mudar(delegate { t.Tamanho = TamanhoVizinho(t.Tamanho, 1); }); });
+            EspacoBarra();
+            Alternar("N", 30, "Negrito (Ctrl+N)", LetraNegrito, (t.Estilo & FontStyle.Bold) != 0, delegate { Mudar(delegate { t.Estilo ^= FontStyle.Bold; }); });
+            Alternar("I", 30, "It\u00e1lico (Ctrl+I)", LetraItalico, (t.Estilo & FontStyle.Italic) != 0, delegate { Mudar(delegate { t.Estilo ^= FontStyle.Italic; }); });
+            Alternar("S", 30, "Sublinhado (Ctrl+U)", LetraSublinhado, (t.Estilo & FontStyle.Underline) != 0, delegate { Mudar(delegate { t.Estilo ^= FontStyle.Underline; }); });
+            EspacoBarra();
+            Alternar("Esq.", 44, "Alinhar \u00e0 esquerda", null, t.Alinhamento == StringAlignment.Near, delegate { Mudar(delegate { t.Alinhamento = StringAlignment.Near; }); });
+            Alternar("Centro", 58, "Centralizar", null, t.Alinhamento == StringAlignment.Center, delegate { Mudar(delegate { t.Alinhamento = StringAlignment.Center; }); });
+            Alternar("Dir.", 44, "Alinhar \u00e0 direita", null, t.Alinhamento == StringAlignment.Far, delegate { Mudar(delegate { t.Alinhamento = StringAlignment.Far; }); });
+            EspacoBarra();
+            BotaoDeCor("Cor", 66, "Cor da letra", t.Cor, null, delegate(Color c)
+            {
+                cor = c;
+                foreach (Label l in botoesCor) l.Invalidate();
+                Mudar(delegate { t.Cor = c; });
+            });
+            BotaoDeCor("Fundo", 82, "Fundo atr\u00e1s do texto", t.Fundo, "Sem fundo", delegate(Color c) { Mudar(delegate { t.Fundo = c; }); });
+            BotaoDeCor("Contorno", 104, "Borda em volta das letras", t.Contorno, "Sem contorno", delegate(Color c) { Mudar(delegate { t.Contorno = c; }); });
+            if (editando == null) ItemBarra("Editar", 62, "Editar o texto (Enter ou dois cliques)", delegate { EditarTexto(t, false); });
+        }
+        else if (im != null)
+        {
+            RotuloBarra("Opacidade", 76);
+            ItemBarra("\u2212", 28, "Mais transparente", delegate { Mudar(delegate { im.Opacidade = Math.Max(0.1f, (float)Math.Round(im.Opacidade - 0.1f, 1)); }); });
+            RotuloBarra((int)Math.Round(im.Opacidade * 100) + "%", 48);
+            ItemBarra("+", 28, "Menos transparente", delegate { Mudar(delegate { im.Opacidade = Math.Min(1f, (float)Math.Round(im.Opacidade + 0.1f, 1)); }); });
+            EspacoBarra();
+            ItemBarra("Girar", 56, "Girar 90 graus", delegate { Mudar(delegate { imagens.Add(im.Girar()); }); });
+            ItemBarra("Espelhar", 76, "Virar de lado", delegate { Mudar(delegate { imagens.Add(im.Espelhar()); }); });
+            ItemBarra("Tamanho real", 104, "Um pixel da imagem para um pixel do fundo", delegate { Mudar(im.TamanhoReal); });
+            if (im.Recortada) ItemBarra("Tirar recorte", 104, "Mostrar a imagem inteira de novo", delegate { Mudar(im.MostrarTudo); });
+        }
+        else if (fo != null || tr != null)
+        {
+            Color atual = fo != null ? fo.Cor : tr.Cor;
+            BotaoDeCor("Cor", 66, "Cor", atual, null, delegate(Color c)
+            {
+                cor = c;
+                foreach (Label l in botoesCor) l.Invalidate();
+                Mudar(delegate { if (fo != null) fo.Cor = c; else tr.Cor = c; });
+            });
+            float esp = fo != null ? fo.Espessura : tr.Espessura;
+            ItemBarra("\u2212", 28, "Mais fino", delegate { Mudar(delegate { MudarEspessura(sel, -1); }); });
+            RotuloBarra((int)Math.Round(esp) + " px", 54);
+            ItemBarra("+", 28, "Mais grosso", delegate { Mudar(delegate { MudarEspessura(sel, 1); }); });
+            if (fo != null && fo.Tipo != Ferramenta.Seta)
+                Alternar("Preencher", 84, "Pintar por dentro", null, fo.Preenchida, delegate { Mudar(delegate { fo.Preenchida = !fo.Preenchida; }); });
+        }
+        else RotuloBarra("Borr\u00e3o", 70);
+
+        EspacoBarra();
+        ItemBarra("Duplicar", 78, "Duplicar (Ctrl+D)", Duplicar);
+        ItemBarra("Frente", 62, "Trazer uma camada para a frente (Page Up)", delegate { Reordenar(1); });
+        ItemBarra("Tr\u00e1s", 52, "Mandar uma camada para tr\u00e1s (Page Down)", delegate { Reordenar(-1); });
+        Label excluir = ItemBarra("Excluir", 68, "Tirar este objeto (Delete)", Excluir);
+        excluir.ForeColor = Tema.Perigo;
+
+        barra.Width = xBarra + 2;
+        barra.ResumeLayout();
+        barra.Visible = true;
+        PosicionarBarra();
+    }
+
+    static void MudarEspessura(Camada c, int passo)
+    {
+        CamadaForma f = c as CamadaForma;
+        CamadaTraco t = c as CamadaTraco;
+        float atual = f != null ? f.Espessura : t.Espessura;
+        float novo = atual;
+        if (passo > 0) { foreach (int x in Tamanhos) if (x > atual + 0.01f) { novo = x; break; } if (novo == atual) novo = atual * 1.25f; }
+        else { for (int i = Tamanhos.Length - 1; i >= 0; i--) if (Tamanhos[i] < atual - 0.01f) { novo = Tamanhos[i]; break; } }
+        novo = Math.Max(1, Math.Min(300, novo));
+        if (f != null) f.Espessura = novo; else t.Espessura = novo;
+    }
+
+    static float TamanhoVizinho(float atual, int passo)
+    {
+        if (passo > 0) { foreach (int x in TamanhosDeLetra) if (x > atual + 0.5f) return x; return Math.Min(800, atual * 1.2f); }
+        for (int i = TamanhosDeLetra.Length - 1; i >= 0; i--) if (TamanhosDeLetra[i] < atual - 0.5f) return TamanhosDeLetra[i];
+        return Math.Max(6, atual * 0.8f);
+    }
+
+    // A acao roda depois do clique: ela pode refazer a barra, e o botao clicado some
+    Label ItemBarra(string texto, int largura, string dica, MethodInvoker acao)
+    {
+        Label l = Botao(texto, largura, dica);
+        l.Height = 30;
+        l.Location = new Point(xBarra, 5);
+        if (acao != null)
+            l.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) BeginInvoke(acao); };
+        barra.Controls.Add(l);
+        xBarra += largura + 4;
+        return l;
+    }
+
+    Label Alternar(string texto, int largura, string dica, Font fonte, bool ligado, MethodInvoker acao)
+    {
+        Label l = ItemBarra(texto, largura, dica, acao);
+        if (fonte != null) l.Font = fonte;
+        if (ligado) l.BackColor = Tema.Selecao;
+        return l;
+    }
+
+    void RotuloBarra(string texto, int largura)
+    {
+        Label l = NovoRotulo(texto, Tema.Normal, Tema.Texto, HorizontalAlignment.Center);
+        l.Location = new Point(xBarra, 5);
+        l.Size = new Size(largura, 30);
+        barra.Controls.Add(l);
+        xBarra += largura + 4;
+    }
+
+    void EspacoBarra() { xBarra += 8; }
+
+    void BotaoDeCor(string texto, int largura, string dica, Color atual, string textoSem, Action<Color> escolher)
+    {
+        Label l = ItemBarra(texto, largura, dica, null);
+        l.TextAlign = ContentAlignment.MiddleLeft;
+        l.Padding = new Padding(6, 0, 0, 0);
+        l.Paint += delegate(object s, PaintEventArgs e)
+        {
+            Rectangle q = new Rectangle(l.Width - 24, (l.Height - 16) / 2, 16, 16);
+            if (atual.IsEmpty)
+            {
+                using (Pen p = new Pen(Tema.Perigo, 2)) e.Graphics.DrawLine(p, q.Left + 2, q.Bottom - 2, q.Right - 2, q.Top + 2);
+            }
+            else using (SolidBrush b = new SolidBrush(atual)) e.Graphics.FillRectangle(b, q);
+            using (Pen p = new Pen(Tema.Suave)) e.Graphics.DrawRectangle(p, q);
+        };
+        l.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) MenuDeCor(l, atual, textoSem, escolher); };
+    }
+
+    void PosicionarBarra()
+    {
+        if (!barra.Visible || selecionada == null) return;
+        int w = tela.ClientSize.Width, h = tela.ClientSize.Height;
+        int x = Math.Max(8, (w - barra.Width) / 2), y = 10;
+        // Se a barra cobrir o objeto e couber embaixo, vai para baixo
+        RectangleF s = NaTela(selecionada.Caixa);
+        if (s.Top < y + barra.Height + 12 && s.Bottom < h - barra.Height - 24) y = h - barra.Height - 10;
+        barra.Location = new Point(x, y);
+    }
+
+    static Bitmap Amostra(Color c)
+    {
+        Bitmap b = new Bitmap(16, 16);
+        using (Graphics g = Graphics.FromImage(b))
+        {
+            using (SolidBrush p = new SolidBrush(c)) g.FillRectangle(p, 0, 0, 16, 16);
+            g.DrawRectangle(Pens.Gray, 0, 0, 15, 15);
+        }
+        return b;
+    }
+
+    void MenuDeCor(Control ancora, Color atual, string textoSem, Action<Color> escolher)
+    {
+        ContextMenuStrip m = CoresMenu.NovoMenu();
+        List<Bitmap> amostras = new List<Bitmap>();
+        if (textoSem != null)
+        {
+            ToolStripMenuItem sem = new ToolStripMenuItem(textoSem);
+            sem.Checked = atual.IsEmpty;
+            sem.Click += delegate { escolher(Color.Empty); };
+            m.Items.Add(sem);
+            m.Items.Add(new ToolStripSeparator());
+        }
+        for (int i = 0; i < Cores.Length; i++)
+        {
+            Color c = Cores[i];
+            Bitmap a = Amostra(c);
+            amostras.Add(a);
+            ToolStripMenuItem it = new ToolStripMenuItem(NomesDasCores[i], a);
+            it.Checked = !atual.IsEmpty && atual.ToArgb() == c.ToArgb();
+            it.Click += delegate { escolher(c); };
+            m.Items.Add(it);
+        }
+        m.Items.Add(new ToolStripSeparator());
+        ToolStripMenuItem outra = new ToolStripMenuItem("Outra cor...");
+        outra.Click += delegate
+        {
+            using (ColorDialog d = new ColorDialog())
+            {
+                d.Color = atual.IsEmpty ? cor : atual;
+                d.FullOpen = true;
+                if (d.ShowDialog(this) == DialogResult.OK) escolher(d.Color);
+            }
+        };
+        m.Items.Add(outra);
+        m.Closed += delegate
+        {
+            BeginInvoke(new MethodInvoker(delegate
+            {
+                m.Dispose();
+                foreach (Bitmap b in amostras) b.Dispose();
+            }));
+        };
+        m.Show(ancora, new Point(0, ancora.Height));
+    }
+
+    static List<string> FontesInstaladas()
+    {
+        if (fontesInstaladas != null) return fontesInstaladas;
+        List<string> r = new List<string>();
+        try
+        {
+            using (System.Drawing.Text.InstalledFontCollection c = new System.Drawing.Text.InstalledFontCollection())
+                foreach (FontFamily f in c.Families) r.Add(f.Name);
+        }
+        catch (Exception ex) { App.Log("Erro ao listar fontes: " + ex.Message); }
+        r.Sort(StringComparer.CurrentCultureIgnoreCase);
+        fontesInstaladas = r;
+        return r;
+    }
+
+    void MenuFontes(Control ancora, CamadaTexto t)
+    {
+        ContextMenuStrip m = CoresMenu.NovoMenu();
+        List<Font> fontes = new List<Font>();
+        HashSet<string> tem = new HashSet<string>(FontesInstaladas(), StringComparer.OrdinalIgnoreCase);
+        foreach (string nome in FontesBoas)
+        {
+            if (!tem.Contains(nome)) continue;
+            ToolStripMenuItem it = new ToolStripMenuItem(nome);
+            try
+            {
+                Font f = new Font(nome, 11f);
+                fontes.Add(f);
+                it.Font = f;
+            }
+            catch (ArgumentException) { }
+            it.Checked = string.Equals(nome, t.Familia, StringComparison.OrdinalIgnoreCase);
+            string esta = nome;
+            it.Click += delegate { Mudar(delegate { t.Familia = esta; }); };
+            m.Items.Add(it);
+        }
+
+        ToolStripMenuItem todas = new ToolStripMenuItem("Todas as fontes (" + FontesInstaladas().Count + ")");
+        foreach (string nome in FontesInstaladas())
+        {
+            ToolStripMenuItem it = new ToolStripMenuItem(nome);
+            it.Checked = string.Equals(nome, t.Familia, StringComparison.OrdinalIgnoreCase);
+            string esta = nome;
+            it.Click += delegate { Mudar(delegate { t.Familia = esta; }); };
+            todas.DropDownItems.Add(it);
+        }
+        todas.DropDown.Renderer  = m.Renderer;
+        todas.DropDown.BackColor = Tema.Painel;
+        todas.DropDown.ForeColor = Tema.Texto;
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(todas);
+
+        m.Closed += delegate
+        {
+            BeginInvoke(new MethodInvoker(delegate
+            {
+                m.Dispose();
+                foreach (Font f in fontes) f.Dispose();
+            }));
+        };
+        m.Show(ancora, new Point(0, ancora.Height));
+    }
+
+    // Botao direito em cima de um objeto
+    void MenuDoObjeto(Point p)
+    {
+        Camada c = ObjetoEm(NaImagem(p), false);
+        if (c == null) return;
+        Selecionar(c);
+        ContextMenuStrip m = CoresMenu.NovoMenu();
+        CamadaTexto t = c as CamadaTexto;
+        if (t != null)
+        {
+            ToolStripMenuItem editar = new ToolStripMenuItem("Editar texto (Enter)");
+            editar.Click += delegate { EditarTexto(t, false); };
+            m.Items.Add(editar);
+        }
+        ToolStripMenuItem dup = new ToolStripMenuItem("Duplicar (Ctrl+D)");
+        dup.Click += delegate { Duplicar(); };
+        ToolStripMenuItem frente = new ToolStripMenuItem("Trazer para a frente (Page Up)");
+        frente.Click += delegate { Reordenar(1); };
+        ToolStripMenuItem tras = new ToolStripMenuItem("Mandar para tr\u00e1s (Page Down)");
+        tras.Click += delegate { Reordenar(-1); };
+        ToolStripMenuItem excluir = new ToolStripMenuItem("Excluir (Delete)");
+        excluir.Click += delegate { Excluir(); };
+        m.Items.AddRange(new ToolStripItem[] { dup, frente, tras, new ToolStripSeparator(), excluir });
+        m.Closed += delegate { BeginInvoke(new MethodInvoker(m.Dispose)); };
+        m.Show(tela, p);
+    }
+
     // ---- Mouse ----
     void MouseApertou(object s, MouseEventArgs e)
     {
         tela.Focus();
-        bool mover = e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && (espaco || ferramenta == Ferramenta.Mover));
-        if (mover && flutuante == null)
+        if (caixaTexto != null)
+        {
+            // Clicar fora do texto que esta sendo escrito so confirma ele
+            FecharTexto(true);
+            if (e.Button == MouseButtons.Left) return;
+        }
+
+        if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && espaco))
         {
             ComecarArraste(e.Location);
             return;
         }
-        if (e.Button != MouseButtons.Left) return;
+        if (e.Button == MouseButtons.Right) { if (!Ocupado) MenuDoObjeto(e.Location); return; }
+        if (e.Button != MouseButtons.Left || Ocupado) return;
 
-        if (flutuante != null) { ApertouFlutuante(e.Location); return; }
+        PointF p = NaImagem(e.Location);
 
-        if (ferramenta == Ferramenta.Texto)
+        // As alcas do selecionado funcionam com qualquer ferramenta
+        int a = AlcaEm(e.Location);
+        if (a >= 0) { ComecarGesto(Gesto.Puxar, a, p); return; }
+
+        if (ferramenta == Ferramenta.Mover || ferramenta == Ferramenta.Texto)
         {
-            if (caixaTexto != null) Assentar();
-            else AbrirTexto(e.Location);
+            Camada c = ObjetoEm(p, ferramenta == Ferramenta.Texto);
+            if (c != null)
+            {
+                if (c != selecionada) Selecionar(c);
+                if (e.Clicks >= 2 && c is CamadaTexto) { EditarTexto((CamadaTexto)c, false); return; }
+                ComecarGesto(Gesto.Mover, -1, p);
+                return;
+            }
+            Selecionar(null);
+            if (ferramenta == Ferramenta.Mover) ComecarArraste(e.Location);
+            else EditarTexto(NovoTexto(p), true);
             return;
         }
+
+        // Com as outras ferramentas, o que esta selecionado continua mexivel
+        if (selecionada != null && selecionada.Acerta(p, FolgaMouse)) { ComecarGesto(Gesto.Mover, -1, p); return; }
+        Selecionar(null);
 
         if (ferramenta == Ferramenta.Recortar)
         {
             recortando = true;
-            cantoRecorte = fimRecorte = Limitado(NaImagem(e.Location));
+            cantoRecorte = fimRecorte = Limitado(p);
             return;
         }
 
-        Assentar();
-        if (ferramenta == Ferramenta.Borrar || ferramenta == Ferramenta.BorrarArea) tela.Cursor = Cursors.WaitCursor;
-        quadro.ComecarTraco(ferramenta, cor, Tamanhos[indiceTamanho], NaImagem(e.Location));
-        tela.Cursor = CursorDaFerramenta();
-        desenhando = true;
-        tela.Invalidate();
+        if (ferramenta == Ferramenta.Borracha)
+        {
+            versaoQuadro = quadro.Versao;
+            quadro.ComecarTraco(ferramenta, cor, Tamanhos[indiceTamanho], p);
+            desenhando = true;
+            tela.Invalidate();
+            return;
+        }
+
+        desenho = NovoDesenho(ferramenta, p);
+        InvalidarObjeto(desenho);
     }
 
     void ComecarArraste(Point p)
@@ -5309,61 +6678,204 @@ class EditorImagem : Form
         arrastando = true;
         arrasteMouse = p;
         arrasteVista = new PointF(ox, oy);
+        tela.Cursor = Cursors.Hand;
+    }
+
+    void ComecarGesto(Gesto g, int alca, PointF p)
+    {
+        gesto = g;
+        alcaGesto = alca;
+        inicioGesto = ultimoGesto = p;
+        copiaGesto = selecionada.Copia();
+        antesGesto = CopiaDe(camadas);
+        gestoMudou = false;
+        if (alca >= 0) tela.Cursor = CursorDaAlca(alca);
+        else tela.Cursor = Cursors.SizeAll;
+    }
+
+    Camada NovoDesenho(Ferramenta f, PointF p)
+    {
+        int t = Tamanhos[indiceTamanho];
+        inicioDesenho = p;
+        if (f == Ferramenta.Lapis || f == Ferramenta.Marca)
+        {
+            CamadaTraco c = new CamadaTraco();
+            c.Cor = cor;
+            c.Marca = f == Ferramenta.Marca;
+            c.Espessura = c.Marca ? Math.Max(10, t * 3) : t;
+            c.Pontos.Add(p);
+            return c;
+        }
+        if (f == Ferramenta.Borrar || f == Ferramenta.BorrarArea)
+        {
+            CamadaBorrao b = new CamadaBorrao();
+            b.Traco = f == Ferramenta.Borrar;
+            b.Espessura = t;
+            b.Pontos.Add(p);
+            b.Area = new RectangleF(p, SizeF.Empty);
+            return b;
+        }
+        CamadaForma fo = new CamadaForma();
+        fo.Tipo = f;
+        fo.A = fo.B = p;
+        fo.Cor = cor;
+        fo.Espessura = t;
+        return fo;
+    }
+
+    void ContinuarDesenho(PointF p)
+    {
+        CamadaTraco tr = desenho as CamadaTraco;
+        CamadaBorrao b = desenho as CamadaBorrao;
+        CamadaForma f = desenho as CamadaForma;
+        if (tr != null) { if (Geo.Distancia(tr.Pontos[tr.Pontos.Count - 1], p) * zoom >= 0.5f) tr.Pontos.Add(p); }
+        else if (b != null && b.Traco) { if (Geo.Distancia(b.Pontos[b.Pontos.Count - 1], p) * zoom >= 0.5f) b.Pontos.Add(p); }
+        else if (b != null) b.Area = Quadro.Retangulo(inicioDesenho, p);
+        else if (f != null) f.B = p;
+    }
+
+    static bool Valido(Camada c)
+    {
+        CamadaForma f = c as CamadaForma;
+        if (f != null) return f.Valida;
+        CamadaBorrao b = c as CamadaBorrao;
+        if (b != null) return b.Valida;
+        return true;
     }
 
     void MouseMoveu(object s, MouseEventArgs e)
     {
         Point velho = mouse;
         mouse = e.Location;
+        PointF p = NaImagem(e.Location);
 
         if (arrastando)
         {
             ox = arrasteVista.X + e.X - arrasteMouse.X;
             oy = arrasteVista.Y + e.Y - arrasteMouse.Y;
             ajustada = false;
+            AjustarCaixaTexto();
+            tela.Invalidate();
+            return;
+        }
+
+        if (gesto != Gesto.Nenhum)
+        {
+            // Um tremido no clique nao conta como arrastar
+            if (!gestoMudou && Geo.Distancia(p, inicioGesto) * zoom < 3) return;
+            InvalidarObjeto(selecionada);
+            if (gesto == Gesto.Mover) selecionada.Mover(p.X - ultimoGesto.X, p.Y - ultimoGesto.Y);
+            else selecionada.Puxar(copiaGesto, alcaGesto, p, (ModifierKeys & Keys.Shift) != 0);
+            ultimoGesto = p;
+            gestoMudou = true;
+            InvalidarObjeto(selecionada);
+            return;
+        }
+
+        if (desenhando) InvalidarImagem(quadro.MoverTraco(p));
+        else if (desenho != null)
+        {
+            InvalidarObjeto(desenho);
+            ContinuarDesenho(p);
+            InvalidarObjeto(desenho);
+        }
+        else if (recortando)
+        {
+            fimRecorte = Limitado(p);
+            tela.Invalidate();
+        }
+        else AtualizarSob(e.Location);
+
+        InvalidarPincel(velho);
+        InvalidarPincel(mouse);
+    }
+
+    // Contorno fino no que esta embaixo do mouse e o cursor certo para cada lugar
+    void AtualizarSob(Point tp)
+    {
+        PointF p = NaImagem(tp);
+        Camada novo = null;
+        if (editando == null)
+        {
+            if (ferramenta == Ferramenta.Mover) novo = ObjetoEm(p, false);
+            else if (ferramenta == Ferramenta.Texto) novo = ObjetoEm(p, true);
+        }
+        if (novo != sobMouse)
+        {
+            InvalidarObjeto(sobMouse);
+            sobMouse = novo;
+            InvalidarObjeto(novo);
+        }
+        int a = AlcaEm(tp);
+        Cursor c;
+        if (espaco) c = Cursors.Hand;
+        else if (a >= 0) c = CursorDaAlca(a);
+        else if (novo != null || (selecionada != null && selecionada.Acerta(p, FolgaMouse))) c = Cursors.SizeAll;
+        else c = CursorDaFerramenta();
+        if (tela.Cursor != c) tela.Cursor = c;
+    }
+
+    void MouseSoltou(object s, MouseEventArgs e)
+    {
+        if (arrastando)
+        {
+            arrastando = false;
+            tela.Cursor = CursorDaFerramenta();
+            PosicionarBarra();
+            tela.Invalidate();
+            return;
+        }
+
+        if (gesto != Gesto.Nenhum)
+        {
+            gesto = Gesto.Nenhum;
+            if (gestoMudou) Registrar(new Acao { Camadas = antesGesto });
+            antesGesto = null;
+            copiaGesto = null;
+            if (gestoMudou)
+            {
+                CamadaTexto t = selecionada as CamadaTexto;
+                if (t != null) modeloTexto = (CamadaTexto)t.Copia();
+                MontarBarra();   // o tamanho da letra pode ter mudado
+            }
+            AtualizarSob(e.Location);
             tela.Invalidate();
             return;
         }
 
         if (desenhando)
         {
-            InvalidarImagem(quadro.MoverTraco(NaImagem(e.Location)));
-        }
-        else if (recortando)
-        {
-            fimRecorte = Limitado(NaImagem(e.Location));
-            tela.Invalidate();
-        }
-        else if (flutuante != null)
-        {
-            MoveuFlutuante(e.Location);
-        }
-
-        InvalidarPincel(velho);
-        InvalidarPincel(mouse);
-    }
-
-    void MouseSoltou(object s, MouseEventArgs e)
-    {
-        if (arrastando) { arrastando = false; tela.Invalidate(); return; }
-
-        if (desenhando)
-        {
             desenhando = false;
             quadro.TerminarTraco();
-            AtualizarBotoes();
+            if (quadro.Versao != versaoQuadro) Registrar(new Acao { Pixels = true });
             tela.Invalidate();
+        }
+        else if (desenho != null)
+        {
+            Camada d = desenho;
+            desenho = null;
+            if (Valido(d))
+            {
+                List<Camada> antes = CopiaDe(camadas);
+                camadas.Add(d);
+                Registrar(new Acao { Camadas = antes });
+            }
+            InvalidarObjeto(d);
         }
         else if (recortando)
         {
             recortando = false;
-            RectangleF r = Quadro.Retangulo(cantoRecorte, fimRecorte);
-            if (quadro.Recortar(Rectangle.Round(r))) Ajustar();
+            Rectangle r = Rectangle.Intersect(Rectangle.Round(Quadro.Retangulo(cantoRecorte, fimRecorte)), new Rectangle(0, 0, quadro.Largura, quadro.Altura));
+            List<Camada> antes = CopiaDe(camadas);
+            if (quadro.Recortar(r))
+            {
+                // Os objetos ficam onde estavam em cima da imagem
+                foreach (Camada c in camadas) c.Mover(-r.X, -r.Y);
+                Registrar(new Acao { Pixels = true, Camadas = antes });
+                Ajustar();
+            }
             tela.Invalidate();
-            AtualizarBotoes();
         }
-        alca = -1;
-        movendoFlutuante = false;
     }
 
     PointF Limitado(PointF p)
@@ -5372,91 +6884,20 @@ class EditorImagem : Form
     }
 
     // ---- Imagem por cima ----
-    RectangleF[] Alcas()
-    {
-        RectangleF r = NaTela(posFlutuante);
-        const float t = 10;
-        return new[]
-        {
-            new RectangleF(r.Left - t / 2, r.Top - t / 2, t, t),
-            new RectangleF(r.Right - t / 2, r.Top - t / 2, t, t),
-            new RectangleF(r.Right - t / 2, r.Bottom - t / 2, t, t),
-            new RectangleF(r.Left - t / 2, r.Bottom - t / 2, t, t)
-        };
-    }
-
-    int AlcaEm(Point p)
-    {
-        RectangleF[] a = Alcas();
-        for (int i = 0; i < a.Length; i++)
-        {
-            RectangleF r = a[i];
-            r.Inflate(5, 5);
-            if (r.Contains(p)) return i;
-        }
-        return -1;
-    }
-
-    void ApertouFlutuante(Point p)
-    {
-        alca = AlcaEm(p);
-        inicioFlutuante = NaImagem(p);
-        posInicial = posFlutuante;
-        if (alca >= 0) return;
-        if (NaTela(posFlutuante).Contains(p)) { movendoFlutuante = true; return; }
-        Assentar();   // clicou fora: fixa onde esta
-    }
-
-    void MoveuFlutuante(Point p)
-    {
-        PointF agora = NaImagem(p);
-        if (movendoFlutuante)
-        {
-            posFlutuante.X = posInicial.X + agora.X - inicioFlutuante.X;
-            posFlutuante.Y = posInicial.Y + agora.Y - inicioFlutuante.Y;
-            tela.Invalidate();
-        }
-        else if (alca >= 0)
-        {
-            // O canto oposto fica parado e a proporcao se mantem
-            bool direita = alca == 1 || alca == 2, baixo = alca == 2 || alca == 3;
-            float fixoX = direita ? posInicial.Left : posInicial.Right;
-            float fixoY = baixo ? posInicial.Top : posInicial.Bottom;
-            float esc = Math.Max(Math.Abs(agora.X - fixoX) / posInicial.Width, Math.Abs(agora.Y - fixoY) / posInicial.Height);
-            float w = Math.Max(4, posInicial.Width * esc), h = Math.Max(4, posInicial.Height * esc);
-            posFlutuante = new RectangleF(direita ? fixoX : fixoX - w, baixo ? fixoY : fixoY - h, w, h);
-            tela.Invalidate();
-        }
-        else
-        {
-            int a = AlcaEm(p);
-            tela.Cursor = a == 0 || a == 2 ? Cursors.SizeNWSE : a == 1 || a == 3 ? Cursors.SizeNESW :
-                          NaTela(posFlutuante).Contains(p) ? Cursors.SizeAll : Cursors.Default;
-        }
-    }
-
     public void ColocarImagem(Bitmap img)
     {
-        Assentar();
-        flutuante = img;
+        FecharTexto(true);
+        imagens.Add(img);
         float w = img.Width, h = img.Height;
         // Maior que a imagem de fundo: entra reduzida, para as alcas ficarem a vista
         float esc = Math.Min(1f, Math.Min(quadro.Largura * 0.6f / w, quadro.Altura * 0.6f / h));
         w *= esc; h *= esc;
-        posFlutuante = new RectangleF((quadro.Largura - w) / 2, (quadro.Altura - h) / 2, w, h);
-        rotuloDica.ForeColor = Tema.Suave;
-        rotuloDica.Text = "Arraste para mover, puxe os cantos para mudar o tamanho. Enter fixa, Delete tira.";
-        tela.Invalidate();
-    }
-
-    void DescartarFlutuante()
-    {
-        if (flutuante == null) return;
-        flutuante.Dispose();
-        flutuante = null;
-        tela.Cursor = CursorDaFerramenta();
-        MostrarDica();
-        tela.Invalidate();
+        CamadaImagem c = new CamadaImagem(img, new RectangleF((quadro.Largura - w) / 2, (quadro.Altura - h) / 2, w, h));
+        List<Camada> antes = CopiaDe(camadas);
+        camadas.Add(c);
+        Registrar(new Acao { Camadas = antes });
+        TrocarFerramenta(Ferramenta.Mover);   // para dar para pegar ela de novo depois
+        Selecionar(c);
     }
 
     void MenuImagem()
@@ -5522,71 +6963,151 @@ class EditorImagem : Form
     }
 
     // ---- Texto ----
-    int TamanhoDaFonte { get { return Math.Max(16, Tamanhos[indiceTamanho] * 4); } }
-
-    void AbrirTexto(Point p)
+    CamadaTexto NovoTexto(PointF p)
     {
-        posTexto = NaImagem(p);
+        CamadaTexto t;
+        if (modeloTexto != null) t = (CamadaTexto)modeloTexto.Copia();
+        else
+        {
+            t = new CamadaTexto();
+            t.Tamanho = Math.Max(24, (float)Math.Round(Math.Min(quadro.Largura, quadro.Altura) / 22f));
+        }
+        t.Texto = "";
+        t.Cor = cor;
+        t.Pos = new PointF(p.X - t.Folga, p.Y - t.Folga - t.Tamanho * 0.6f);
+        return t;
+    }
+
+    internal void EditarTexto(CamadaTexto t, bool nova)
+    {
+        if (caixaTexto != null) FecharTexto(true);
+        antesTexto = CopiaDe(camadas);
+        if (nova) camadas.Add(t);
+        textoNovo = nova;
+        textoMudou = false;
+        editando = t;
+
         caixaTexto = new TextBox();
         caixaTexto.Multiline = true;
         caixaTexto.AcceptsReturn = false;
+        caixaTexto.WordWrap = false;
         caixaTexto.BorderStyle = BorderStyle.None;
-        caixaTexto.Font = new Font("Segoe UI Semibold", TamanhoDaFonte * zoom, GraphicsUnit.Pixel);
-        caixaTexto.ForeColor = cor;
-        caixaTexto.BackColor = cor.GetBrightness() > 0.5f ? Color.FromArgb(30, 30, 37) : Color.FromArgb(235, 235, 240);
-        caixaTexto.Location = p;
-        caixaTexto.TextChanged += delegate { MedirTexto(); };
+        caixaTexto.Text = t.Texto;
+        caixaTexto.TextChanged += delegate
+        {
+            if (editando == null || caixaTexto == null) return;
+            editando.Texto = caixaTexto.Text;
+            textoMudou = true;
+            AjustarCaixaTexto();
+            PosicionarBarra();
+        };
         tela.Controls.Add(caixaTexto);
-        MedirTexto();
+        AjustarCaixaTexto();
+        Selecionar(t);
         caixaTexto.Focus();
+        caixaTexto.SelectionStart = caixaTexto.Text.Length;
+        rotuloDica.ForeColor = Tema.Suave;
+        rotuloDica.Text = "Escreva o texto. Enter confirma, Shift+Enter pula linha, Esc cancela.";
+        InvalidarObjeto(t);
     }
 
-    void MedirTexto()
+    // A caixa de digitar fica em cima do texto, com a mesma letra e o mesmo zoom
+    void AjustarCaixaTexto()
     {
-        Size t = TextRenderer.MeasureText(caixaTexto.Text.Length == 0 ? "Texto" : caixaTexto.Text + " ", caixaTexto.Font);
-        caixaTexto.Size = new Size(t.Width + 12, t.Height + 6);
+        if (caixaTexto == null || editando == null) return;
+        CamadaTexto t = editando;
+        Font nova = t.FonteNaTela(zoom);
+        caixaTexto.Font = nova;
+        if (fonteCaixa != null) fonteCaixa.Dispose();
+        fonteCaixa = nova;
+        caixaTexto.ForeColor = t.Cor;
+        caixaTexto.BackColor = !t.Fundo.IsEmpty ? Color.FromArgb(255, t.Fundo) :
+                               t.Cor.GetBrightness() > 0.5f ? Color.FromArgb(30, 30, 37) : Color.FromArgb(235, 235, 240);
+        caixaTexto.TextAlign = t.Alinhamento == StringAlignment.Center ? HorizontalAlignment.Center :
+                               t.Alinhamento == StringAlignment.Far ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        string medir = caixaTexto.Text.Length == 0 ? "Texto" : caixaTexto.Text;
+        if (medir.EndsWith("\n")) medir += " ";
+        Size m = TextRenderer.MeasureText(medir + " ", nova);
+        caixaTexto.Size = new Size(m.Width + 12, m.Height + 6);
+        PointF onde = NaTela(new PointF(t.Pos.X + t.Folga, t.Pos.Y + t.Folga));
+        caixaTexto.Location = new Point((int)Math.Round(onde.X) - 3, (int)Math.Round(onde.Y));
     }
 
-    void FecharTexto(bool gravar)
+    internal void FecharTexto(bool gravar)
     {
         if (caixaTexto == null) return;
         TextBox c = caixaTexto;
+        CamadaTexto t = editando;
+        string texto = c.Text;
         caixaTexto = null;
-        if (gravar && c.Text.Trim().Length > 0)
-            using (Font f = new Font("Segoe UI Semibold", TamanhoDaFonte, GraphicsUnit.Pixel))
-                quadro.Escrever(c.Text, f, c.ForeColor, posTexto);
-        Font velha = c.Font;
+        editando = null;
         tela.Controls.Remove(c);
         c.Dispose();
-        velha.Dispose();
+        if (fonteCaixa != null) { fonteCaixa.Dispose(); fonteCaixa = null; }
+
+        if (!gravar)
+        {
+            camadas = antesTexto;   // Esc: volta como estava, inclusive cor e letra
+            selecionada = null;
+            Selecionar(null);
+        }
+        else if (texto.Trim().Length == 0)
+        {
+            camadas.Remove(t);
+            if (!textoNovo) Registrar(new Acao { Camadas = antesTexto });
+            Selecionar(null);
+        }
+        else
+        {
+            t.Texto = texto;
+            if (textoNovo || textoMudou) Registrar(new Acao { Camadas = antesTexto });
+            modeloTexto = (CamadaTexto)t.Copia();
+            Selecionar(t);
+        }
+        antesTexto = null;
         tela.Focus();
         AtualizarBotoes();
         tela.Invalidate();
-    }
-
-    // Fixa na imagem o que ainda esta solto (imagem por cima ou texto)
-    void Assentar()
-    {
-        FecharTexto(true);
-        if (flutuante == null) return;
-        quadro.Estampar(flutuante, posFlutuante);
-        DescartarFlutuante();
-        AtualizarBotoes();
     }
 
     // ---- Acoes ----
     public void Desfazer()
     {
         if (caixaTexto != null) { FecharTexto(false); return; }
-        if (flutuante != null) { DescartarFlutuante(); return; }
-        if (desenhando) return;
-        if (quadro.Desfazer()) DepoisDeTrocar();
+        if (Ocupado || desfazer.Count == 0) return;
+        Acao a = desfazer[desfazer.Count - 1];
+        desfazer.RemoveAt(desfazer.Count - 1);
+        // Passo de pixels antigo demais: o quadro ja esqueceu, entao para aqui
+        if (a.Pixels && !quadro.Desfazer()) { desfazer.Clear(); AtualizarBotoes(); return; }
+        Trocar(a);
+        refazer.Add(a);
+        DepoisDeTrocar();
     }
 
     public void Refazer()
     {
-        if (desenhando || caixaTexto != null || flutuante != null) return;
-        if (quadro.Refazer()) DepoisDeTrocar();
+        if (caixaTexto != null || Ocupado || refazer.Count == 0) return;
+        Acao a = refazer[refazer.Count - 1];
+        refazer.RemoveAt(refazer.Count - 1);
+        if (a.Pixels && !quadro.Refazer()) { refazer.Clear(); AtualizarBotoes(); return; }
+        Trocar(a);
+        desfazer.Add(a);
+        DepoisDeTrocar();
+    }
+
+    void Trocar(Acao a)
+    {
+        if (a.Camadas != null)
+        {
+            List<Camada> atual = camadas;
+            camadas = a.Camadas;
+            a.Camadas = atual;
+        }
+        int v = versao;
+        versao = a.Versao;
+        a.Versao = v;
+        sobMouse = null;
+        Selecionar(null);
     }
 
     // Desfazer um recorte muda o tamanho da imagem
@@ -5597,11 +7118,30 @@ class EditorImagem : Form
         tela.Invalidate();
     }
 
+    // A imagem final: fundo com os objetos por cima
+    internal Bitmap Composta()
+    {
+        Bitmap b = new Bitmap(quadro.Largura, quadro.Altura, PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(b))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(quadro.Imagem, new Rectangle(0, 0, b.Width, b.Height));
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            Compositor.Desenhar(b, g, camadas, null, null, 1, 0, 0, PassoBorrao);
+        }
+        return b;
+    }
+
     public void Copiar()
     {
-        Assentar();
-        if (App.CopiarEdicao(quadro.Imagem, quadro.Alterado))
+        FecharTexto(true);
+        bool ok;
+        using (Bitmap final = Composta()) ok = App.CopiarEdicao(final, Alterado);
+        if (ok)
         {
+            versaoSalva = versao;
             quadro.MarcarSalvo();
             Avisar("\u2713  Copiada. Cole onde quiser com Ctrl+V.", false);
         }
@@ -5610,7 +7150,7 @@ class EditorImagem : Form
 
     void SalvarComo()
     {
-        Assentar();
+        FecharTexto(true);
         using (SaveFileDialog d = new SaveFileDialog())
         {
             d.Title = "Salvar imagem como";
@@ -5624,7 +7164,8 @@ class EditorImagem : Form
             if (d.ShowDialog(this) != DialogResult.OK) return;
             try
             {
-                Historico.Gravar(quadro.Imagem, d.FileName);
+                using (Bitmap final = Composta()) Historico.Gravar(final, d.FileName);
+                versaoSalva = versao;
                 quadro.MarcarSalvo();
                 Avisar("\u2713  Salvo em " + d.FileName, false);
             }
@@ -5641,12 +7182,16 @@ class EditorImagem : Form
     {
         if (caixaTexto != null)
         {
-            if (k == Keys.Escape) { FecharTexto(false); return true; }
-            if (k == Keys.Enter)  { FecharTexto(true); return true; }
-            if (k == (Keys.Shift | Keys.Enter))
+            CamadaTexto t = editando;
+            switch (k)
             {
-                caixaTexto.SelectedText = "\r\n";
-                return true;
+                case Keys.Escape: FecharTexto(false); return true;
+                case Keys.Enter:  FecharTexto(true); return true;
+                case Keys.Shift | Keys.Enter: caixaTexto.SelectedText = "\r\n"; return true;
+                case Keys.Control | Keys.N:
+                case Keys.Control | Keys.B: Mudar(delegate { t.Estilo ^= FontStyle.Bold; }); return true;
+                case Keys.Control | Keys.I: Mudar(delegate { t.Estilo ^= FontStyle.Italic; }); return true;
+                case Keys.Control | Keys.U: Mudar(delegate { t.Estilo ^= FontStyle.Underline; }); return true;
             }
             return base.ProcessCmdKey(ref msg, k);
         }
@@ -5659,18 +7204,42 @@ class EditorImagem : Form
             case Keys.Control | Keys.C:              Copiar(); return true;
             case Keys.Control | Keys.S:              SalvarComo(); return true;
             case Keys.Control | Keys.V:              Colar(); return true;
+            case Keys.Control | Keys.D:              Duplicar(); return true;
             case Keys.Control | Keys.D0:
             case Keys.Control | Keys.NumPad0:        Ajustar(); return true;
             case Keys.OemOpenBrackets:               MudarTamanho(-1); return true;
             case Keys.OemCloseBrackets:              MudarTamanho(1); return true;
-            case Keys.Enter:                         Assentar(); return true;
-            case Keys.Delete:                        DescartarFlutuante(); return true;
+            case Keys.PageUp:                        Reordenar(1); return true;
+            case Keys.PageDown:                      Reordenar(-1); return true;
+            case Keys.Delete:
+            case Keys.Back:                          Excluir(); return true;
+            case Keys.Enter:
+                if (selecionada is CamadaTexto) EditarTexto((CamadaTexto)selecionada, false);
+                return true;
             case Keys.Escape:
                 if (desenhando) { desenhando = false; quadro.CancelarTraco(); tela.Invalidate(); }
+                else if (desenho != null) { InvalidarObjeto(desenho); desenho = null; }
                 else if (recortando) { recortando = false; tela.Invalidate(); }
-                else if (flutuante != null) DescartarFlutuante();
+                else if (gesto != Gesto.Nenhum) { }
+                else if (selecionada != null) Selecionar(null);
                 else Close();
                 return true;
+        }
+
+        if (selecionada != null && !Ocupado)
+        {
+            float passo = (k & Keys.Shift) != 0 ? 10 : 1;
+            switch (k & ~Keys.Shift)
+            {
+                case Keys.Left:  Empurrar(-passo, 0); return true;
+                case Keys.Right: Empurrar(passo, 0); return true;
+                case Keys.Up:    Empurrar(0, -passo); return true;
+                case Keys.Down:  Empurrar(0, passo); return true;
+            }
+        }
+
+        switch (k)
+        {
             case Keys.V: TrocarFerramenta(Ferramenta.Mover); return true;
             case Keys.L: TrocarFerramenta(Ferramenta.Lapis); return true;
             case Keys.M: TrocarFerramenta(Ferramenta.Marca); return true;
@@ -5679,6 +7248,7 @@ class EditorImagem : Form
             case Keys.A: TrocarFerramenta(Ferramenta.BorrarArea); return true;
             case Keys.S: TrocarFerramenta(Ferramenta.Seta); return true;
             case Keys.R: TrocarFerramenta(Ferramenta.Retangulo); return true;
+            case Keys.O: TrocarFerramenta(Ferramenta.Elipse); return true;
             case Keys.T: TrocarFerramenta(Ferramenta.Texto); return true;
             case Keys.C: TrocarFerramenta(Ferramenta.Recortar); return true;
             case Keys.I: MenuImagem(); return true;
@@ -5723,8 +7293,7 @@ class EditorImagem : Form
         if (saindo || e.CloseReason != CloseReason.UserClosing) return;
 
         FecharTexto(true);
-        bool pendente = quadro.Alterado || flutuante != null;
-        if (pendente && MessageBox.Show(this,
+        if (Alterado && MessageBox.Show(this,
                 "Fechar sem copiar nem salvar as altera\u00e7\u00f5es?",
                 "Editor de imagem", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
         {
@@ -5745,7 +7314,10 @@ class EditorImagem : Form
         if (disposing)
         {
             quadro.Dispose();
-            if (flutuante != null) { flutuante.Dispose(); flutuante = null; }
+            foreach (Bitmap b in imagens) b.Dispose();
+            imagens.Clear();
+            if (buffer != null) { buffer.Dispose(); buffer = null; }
+            if (fonteCaixa != null) { fonteCaixa.Dispose(); fonteCaixa = null; }
             xadrez.Dispose();
             dicas.Dispose();
             apagaAviso.Dispose();

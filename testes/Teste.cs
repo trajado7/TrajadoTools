@@ -253,7 +253,7 @@ static class Teste
         FotoForm(ed, Path.Combine(saida, "editor.png"));
         Console.WriteLine("janela do editor: " + ed.Width + "x" + ed.Height);
 
-        foreach (string nome in new[] { "Copiar", "Salvar como...", "Fechar", "Mover", "Recortar", "Imagem por cima" })
+        foreach (string nome in new[] { "Copiar", "Salvar como...", "Fechar", "Selecionar", "Círculo", "Recortar", "Imagem por cima" })
         {
             Label l = AcharBotao(ed, nome);
             Ok(l != null && l.Right <= ed.Width && l.Left >= 0, "botao na tela: " + nome + (l == null ? "" : " x=" + l.Left));
@@ -267,27 +267,243 @@ static class Teste
         foreach (System.Reflection.FieldInfo fi in typeof(EditorImagem).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic))
             if (fi.FieldType == typeof(Quadro)) q2 = (Quadro)fi.GetValue(ed);
 
+        // ponto da imagem -> ponto da tela
+        Func<PointF, Point> naTela = delegate(PointF p)
+        {
+            return new Point((int)Math.Round(p.X * Campo(ed, "zoom") + Campo(ed, "ox")), (int)Math.Round(p.Y * Campo(ed, "zoom") + Campo(ed, "oy")));
+        };
+        Func<RectangleF, Point> centro = delegate(RectangleF r) { return naTela(new PointF(r.X + r.Width / 2, r.Y + r.Height / 2)); };
+        Func<Point, PointF> naImagem = delegate(Point p)
+        {
+            return new PointF((p.X - Campo(ed, "ox")) / Campo(ed, "zoom"), (p.Y - Campo(ed, "oy")) / Campo(ed, "zoom"));
+        };
+        float z = Campo(ed, "zoom");
+
+        // Rabisco vira objeto: o fundo nao muda
         Arrastar(tela, new Point(300, 200), new Point(600, 300));
         FotoForm(ed, Path.Combine(saida, "editor-rabisco.png"));
-        Ok(q2.Alterado, "arrastar o mouse rabisca");
+        Ok(ed.Alterado && ed.Camadas.Count == 1 && ed.Camadas[0] is CamadaTraco, "lapis vira objeto solto");
+        Ok(!q2.Alterado, "lapis nao mexe no fundo");
+        using (Bitmap c = ed.Composta())
+        {
+            PointF m = naImagem(new Point(450, 250));
+            Color px = c.GetPixel((int)m.X, (int)m.Y);
+            Ok(px.R > 200 && px.G < 90, "rabisco sai na imagem final");
+        }
         ed.Desfazer();
-        Ok(!q2.Alterado, "desfazer na janela");
+        Ok(!ed.Alterado && ed.Camadas.Count == 0, "desfazer na janela");
 
         ed.TrocarFerramenta(Ferramenta.Recortar);
         Arrastar(tela, new Point(300, 200), new Point(800, 500));
         Ok(q2.Largura < 1600, "recortar na janela (" + q2.Largura + "x" + q2.Altura + ")");
         ed.Desfazer();
         Ok(q2.Largura == 1600, "desfazer recorte na janela");
+        ed.Ajustar();
+        z = Campo(ed, "zoom");
 
+        // ---- Imagem por cima: continua solta ----
         Bitmap solta = new Bitmap(200, 200);
         using (Graphics g = Graphics.FromImage(solta)) g.Clear(Color.Blue);
         ed.ColocarImagem(solta);
         Application.DoEvents();
         FotoForm(ed, Path.Combine(saida, "editor-imagem.png"));
-        Ok(!q2.Alterado, "imagem por cima fica solta ate fixar");
+        Ok(ed.Alterado && ed.Camadas.Count == 1 && !q2.Alterado, "imagem por cima vira objeto");
+        CamadaImagem ci = ed.Camadas[0] as CamadaImagem;
+        Ok(ci != null && ed.Selecionada == ci, "imagem colocada ja vem selecionada");
+        Ok(AcharBotao(ed, "Girar") != null && AcharBotao(ed, "Excluir") != null, "barra da imagem aparece");
         ed.TrocarFerramenta(Ferramenta.Lapis);
-        Ok(q2.Alterado, "trocar de ferramenta fixa a imagem");
+        Ok(ed.Camadas.Count == 1 && !q2.Alterado, "trocar de ferramenta nao gruda a imagem");
+
+        ed.TrocarFerramenta(Ferramenta.Mover);
+        RectangleF d0 = ci.Destino;
+        Point c0 = centro(d0);
+        Arrastar(tela, c0, new Point(c0.X + 100, c0.Y + 50));
+        Ok(Math.Abs(ci.Destino.X - (d0.X + 100 / z)) < 2 && Math.Abs(ci.Destino.Y - (d0.Y + 50 / z)) < 2, "pegar a imagem de novo e mover");
+        Ok(ed.Selecionada == ci, "a imagem fica selecionada depois de mover");
+
+        RectangleF d1 = ci.Destino;
+        Point canto = naTela(new PointF(d1.Right, d1.Bottom));
+        Arrastar(tela, canto, new Point(canto.X + 100, canto.Y));
+        Ok(Math.Abs(ci.Destino.Width - (d1.Width + 100 / z)) < 3 && Math.Abs(ci.Destino.Width - ci.Destino.Height) < 1, "canto aumenta sem entortar (" + ci.Destino.Width + "x" + ci.Destino.Height + ")");
+        Ok(Math.Abs(ci.Destino.X - d1.X) < 0.5f && Math.Abs(ci.Destino.Y - d1.Y) < 0.5f, "o canto oposto fica parado");
+
+        RectangleF d2 = ci.Destino;
+        Point lateral = naTela(new PointF(d2.Left, d2.Y + d2.Height / 2));
+        Arrastar(tela, lateral, new Point(lateral.X + 60, lateral.Y));
+        Ok(ci.Recortada && ci.Fonte.X > 10 && Math.Abs(ci.Destino.Left - (d2.Left + 60 / z)) < 2 && Math.Abs(ci.Destino.Height - d2.Height) < 0.5f, "lateral recorta a imagem (fonte x=" + ci.Fonte.X + ")");
+        Ok(AcharBotao(ed, "Tirar recorte") != null, "aparece o botao de tirar recorte");
+        using (Bitmap c = ed.Composta())
+        {
+            Point meio = new Point((int)(ci.Destino.X + ci.Destino.Width / 2), (int)(ci.Destino.Y + ci.Destino.Height / 2));
+            Ok(c.GetPixel(meio.X, meio.Y).B > 200 && c.GetPixel(meio.X, meio.Y).R < 60, "imagem por cima sai na imagem final");
+            Color fora = c.GetPixel((int)(d2.Left + 10), meio.Y);
+            Ok(!(fora.B > 200 && fora.R < 60), "parte recortada nao sai");
+        }
+        FotoForm(ed, Path.Combine(saida, "editor-imagem-recortada.png"));
+
+        // passando da beirada: o que sai da imagem nao aparece na tela (nem no arquivo)
+        RectangleF guardaDestino = ci.Destino;
+        ci.Destino = new RectangleF(1600 - 100, 300, 300, 300);
+        tela.Invalidate();
+        Application.DoEvents();
+        using (Bitmap foto = new Bitmap(tela.Width, tela.Height))
+        {
+            tela.DrawToBitmap(foto, new Rectangle(0, 0, tela.Width, tela.Height));
+            Point dentroImg = naTela(new PointF(1600 - 50, 450));
+            Point foraImg = naTela(new PointF(1600 + 50, 450));
+            Color dentroCor = foto.GetPixel(dentroImg.X, dentroImg.Y), foraCor = foto.GetPixel(foraImg.X, foraImg.Y);
+            Ok(dentroCor.B > 200 && dentroCor.R < 60, "objeto aparece dentro da imagem");
+            Ok(!(foraCor.B > 200 && foraCor.R < 60), "objeto nao aparece fora da beirada");
+        }
+        ci.Destino = guardaDestino;
+        tela.Invalidate();
+
+        int passos = 0;
+        while (ed.Camadas.Count > 0 && passos < 10) { ed.Desfazer(); passos++; }
+        Ok(passos == 4 && !ed.Alterado, "desfazer volta recorte, tamanho, lugar e a imagem (" + passos + " passos)");
+        ed.Refazer();
+        Ok(ed.Camadas.Count == 1 && ed.Camadas[0] is CamadaImagem, "refazer traz a imagem de volta");
         ed.Desfazer();
+
+        // ---- Texto: continua editavel ----
+        ed.TrocarFerramenta(Ferramenta.Texto);
+        Point onde = new Point(400, 300);
+        Nativo.SendMessage(tela.Handle, 0x0201, new IntPtr(1), Pos(onde));
+        Nativo.SendMessage(tela.Handle, 0x0202, IntPtr.Zero, Pos(onde));
+        Application.DoEvents();
+        Ok(ed.CaixaTexto != null, "clicar com o texto abre a caixa de digitar");
+        ed.CaixaTexto.Text = "Oi teste";
+        Application.DoEvents();
+        CamadaTexto ct = ed.Camadas.Count == 1 ? ed.Camadas[0] as CamadaTexto : null;
+        Ok(ct != null && ct.Texto == "Oi teste", "o texto vira objeto enquanto digita");
+        FotoForm(ed, Path.Combine(saida, "editor-texto-digitando.png"));
+        ed.FecharTexto(true);
+        Ok(ed.CaixaTexto == null && ed.Selecionada == ct && ed.Alterado, "confirmar deixa o texto selecionado");
+        Ok(AcharBotao(ed, "Fundo") != null && AcharBotao(ed, "Contorno") != null && AcharBotao(ed, "N") != null, "barra do texto: fundo, contorno, negrito");
+
+        PointF p0 = ct.Pos;
+        Point ctc = centro(ct.Moldura);
+        Arrastar(tela, ctc, new Point(ctc.X + 150, ctc.Y + 80));
+        Ok(Math.Abs(ct.Pos.X - (p0.X + 150 / z)) < 2 && Math.Abs(ct.Pos.Y - (p0.Y + 80 / z)) < 2, "texto solto pode ser arrastado de novo");
+
+        float t0 = ct.Tamanho;
+        RectangleF mt = ct.Moldura;
+        Point cantoTexto = naTela(new PointF(mt.Right, mt.Bottom));
+        Arrastar(tela, cantoTexto, new Point(cantoTexto.X + 80, cantoTexto.Y + 20));
+        Ok(ct.Tamanho > t0 * 1.2f && Math.Abs(ct.Pos.X - mt.X) < 0.5f, "puxar o canto aumenta a letra (" + t0 + " -> " + ct.Tamanho + ")");
+
+        ctc = centro(ct.Moldura);
+        Nativo.SendMessage(tela.Handle, 0x0201, new IntPtr(1), Pos(ctc));
+        Nativo.SendMessage(tela.Handle, 0x0202, IntPtr.Zero, Pos(ctc));
+        Nativo.SendMessage(tela.Handle, 0x0203, new IntPtr(1), Pos(ctc));
+        Nativo.SendMessage(tela.Handle, 0x0202, IntPtr.Zero, Pos(ctc));
+        Application.DoEvents();
+        Ok(ed.CaixaTexto != null && ed.CaixaTexto.Text == "Oi teste", "dois cliques editam o texto de novo");
+        ed.CaixaTexto.Text = "mudado";
+        ed.FecharTexto(false);
+        CamadaTexto volta = ed.Camadas[0] as CamadaTexto;
+        Ok(volta != null && volta.Texto == "Oi teste", "Esc cancela a edicao");
+
+        // fundo, contorno e cor saem na imagem final
+        ed.Selecionar(volta);
+        volta.Fundo = Color.Yellow;
+        volta.Contorno = Color.Black;
+        volta.Cor = Color.White;
+        tela.Invalidate();
+        Application.DoEvents();
+        FotoForm(ed, Path.Combine(saida, "editor-texto.png"));
+        using (Bitmap c = ed.Composta())
+        {
+            RectangleF m = volta.Moldura;
+            Color topo = c.GetPixel((int)(m.X + m.Width / 2), (int)(m.Y + 3));
+            Ok(topo.R > 230 && topo.G > 230 && topo.B < 40, "fundo do texto sai amarelo");
+            int brancos = 0, pretos = 0;
+            for (int x = (int)m.X; x < (int)m.Right; x++)
+                for (int y = (int)m.Y; y < (int)m.Bottom; y += 2)
+                {
+                    Color k = c.GetPixel(x, y);
+                    if (k.R > 240 && k.G > 240 && k.B > 240) brancos++;
+                    if (k.R < 30 && k.G < 30 && k.B < 30) pretos++;
+                }
+            Ok(brancos > 50 && pretos > 50, "letra branca com contorno preto (" + brancos + "/" + pretos + ")");
+        }
+        string fam = volta.Familia;
+        float largura1 = volta.Moldura.Width;
+        volta.Familia = "Impact";
+        Ok(Math.Abs(volta.Moldura.Width - largura1) > 1, "trocar a fonte muda a medida do texto");
+        volta.Familia = "Fonte Que Nao Existe";
+        Ok(volta.Moldura.Width > 0, "fonte que nao existe nao quebra");
+        volta.Familia = fam;
+
+        // texto vazio some sem deixar passo
+        int objetos = ed.Camadas.Count;
+        ed.Selecionar(null);
+        Point vazio = new Point(900, 600);
+        Nativo.SendMessage(tela.Handle, 0x0201, new IntPtr(1), Pos(vazio));
+        Nativo.SendMessage(tela.Handle, 0x0202, IntPtr.Zero, Pos(vazio));
+        Application.DoEvents();
+        ed.FecharTexto(true);
+        Ok(ed.Camadas.Count == objetos, "texto vazio nao fica");
+
+        // ---- Borrar area por cima de uma imagem solta ----
+        ed.ColocarImagem(Listras(400, 300));
+        CamadaImagem listras = (CamadaImagem)ed.Camadas[ed.Camadas.Count - 1];
+        ed.TrocarFerramenta(Ferramenta.BorrarArea);
+        RectangleF li = listras.Destino;
+        Arrastar(tela, naTela(new PointF(li.X + 20, li.Y + 20)), naTela(new PointF(li.Right - 20, li.Bottom - 20)));
+        Ok(ed.Camadas[ed.Camadas.Count - 1] is CamadaBorrao, "borrar area vira objeto");
+        FotoForm(ed, Path.Combine(saida, "editor-borrao.png"));
+        using (Bitmap c = ed.Composta())
+        {
+            int y = (int)(li.Y + li.Height / 2), menor = 255, maior = 0;
+            for (int x = (int)(li.X + 100); x < (int)(li.X + 160); x++) { int v = c.GetPixel(x, y).R; menor = Math.Min(menor, v); maior = Math.Max(maior, v); }
+            Ok(maior - menor < 60, "o borrao borra a imagem por cima (variacao " + (maior - menor) + ")");
+            string arq = Path.Combine(saida, "borrao-objeto.png");
+            Historico.Gravar(c, arq);
+            using (Bitmap salvo = new Bitmap(arq))
+            {
+                int s1 = 255, s2 = 0;
+                for (int x = (int)(li.X + 100); x < (int)(li.X + 160); x++) { int v = salvo.GetPixel(x, y).R; s1 = Math.Min(s1, v); s2 = Math.Max(s2, v); }
+                Ok(s2 - s1 < 60, "o arquivo salvo nao guarda o que foi borrado");
+            }
+            File.Delete(arq);
+        }
+        // o borrao tambem e pego e arrastado
+        ed.TrocarFerramenta(Ferramenta.Mover);
+        CamadaBorrao bo = (CamadaBorrao)ed.Camadas[ed.Camadas.Count - 1];
+        RectangleF a0 = bo.Area;
+        Point bc = centro(a0);
+        Arrastar(tela, bc, new Point(bc.X - 80, bc.Y));
+        Ok(Math.Abs(bo.Area.X - (a0.X - 80 / z)) < 2, "borrao pode ser arrastado");
+
+        // ---- Seta: as pontas mexem ----
+        ed.TrocarFerramenta(Ferramenta.Seta);
+        Arrastar(tela, new Point(200, 650), new Point(500, 700));
+        CamadaForma seta = ed.Camadas[ed.Camadas.Count - 1] as CamadaForma;
+        Ok(seta != null && seta.Tipo == Ferramenta.Seta, "seta vira objeto");
+        Ok(ed.Selecionada == null, "seta recem-desenhada nao fica selecionada");
+        ed.TrocarFerramenta(Ferramenta.Mover);
+        Point meioSeta = naTela(new PointF((seta.A.X + seta.B.X) / 2, (seta.A.Y + seta.B.Y) / 2));
+        Nativo.SendMessage(tela.Handle, 0x0201, new IntPtr(1), Pos(meioSeta));
+        Nativo.SendMessage(tela.Handle, 0x0202, IntPtr.Zero, Pos(meioSeta));
+        Application.DoEvents();
+        Ok(ed.Selecionada == seta, "clicar na seta seleciona");
+        PointF a = seta.A;
+        Point ponta = naTela(seta.B);
+        Arrastar(tela, ponta, new Point(ponta.X, ponta.Y - 120));
+        Ok(Math.Abs(seta.B.Y - (naImagem(ponta).Y - 120 / z)) < 2 && seta.A == a, "puxar a ponta muda so a ponta");
+        FotoForm(ed, Path.Combine(saida, "editor-seta.png"));
+
+        // Copiar leva tudo junto
+        string guardado2 = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+        ed.Copiar();
+        Ok(!ed.Alterado, "copiar marca como salvo");
+        using (Image lida = Clipboard.GetImage()) Ok(lida != null && lida.Width == 1600 && lida.Height == 900, "copia sai no tamanho da imagem");
+        if (guardado2 != null) Clipboard.SetText(guardado2); else Clipboard.Clear();
+
+        int volta2 = 0;
+        while (ed.Camadas.Count > 0 && volta2 < 60) { ed.Desfazer(); volta2++; }
+        Ok(ed.Camadas.Count == 0 && !q2.Alterado, "desfazer tudo tira os objetos (" + volta2 + " passos)");
 
         ed.Dispose();
     }
@@ -1853,6 +2069,13 @@ static class Teste
         if (args.Length > 1 && args[1] == "musica")
         {
             TestarMusica(saida);
+            Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
+            Environment.Exit(falhas == 0 ? 0 : 1);
+        }
+        if (args.Length > 1 && args[1] == "imagem")
+        {
+            TestarEditor(saida);
+            TestarRolagemERecorte(saida);
             Console.WriteLine(falhas == 0 ? "TUDO OK" : "FALHAS: " + falhas);
             Environment.Exit(falhas == 0 ? 0 : 1);
         }
